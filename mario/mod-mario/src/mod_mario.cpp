@@ -15,7 +15,6 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "SpellHistory.h"
 #include <mutex>
 #include <unordered_map>
 #include <optional>
@@ -68,7 +67,7 @@ void Sync(Player* p) {
 }
 bool CanEdit(Player* p){
     if(!p->IsAlive()||p->IsInCombat())return false;
-    for(uint32 id=90000;id<=90131;++id)if(IsActive(id)&&(p->HasAura(id)||p->GetSpellHistory()->HasCooldown(id)))return false;
+    for(uint32 id=90000;id<=90131;++id)if(IsActive(id)&&(p->HasAura(id)||p->HasSpellCooldown(id)))return false;
     return true;
 }
 #include "MarioGearRuntime.h"
