@@ -8,6 +8,11 @@
 #include "game/Camera.hpp"
 #include "game/World.hpp"
 #include "game/Pick.hpp"
+// WinUser.h defines MB_OK for MessageBox. The bridge uses the same name
+// for its zero-valued success enum. This translation unit does not use MessageBox.
+#ifdef MB_OK
+#undef MB_OK
+#endif
 #include "mario_client.h"
 #include "terrain_patch.h"
 #include <filesystem>
