@@ -29,7 +29,13 @@ using namespace wxl::events;
 namespace w=wxl::game::world; namespace c=wxl::game::camera;
 const WXL_Api* api=nullptr;
 std::atomic<bool> inWorld{false}; std::atomic<unsigned> generation{0};
-unsigned currentGeneration=0; DWORD ownerThread=0; bool active=false,metal=false,prevToggle=false,prevMetal=false; MBVec3 center{},spawn{}; MBState state{};
+unsigned currentGeneration=0; DWORD ownerThread=0; bool active=false,metal=false,prevMetal=false;
+std::atomic<bool> request{false}, keyHeld{false};
+std::atomic<unsigned> sceneCount{0}, frameCount{0};
+std::atomic<bool> hasDepth{false};
+std::atomic<unsigned long long> requestAt{0};
+std::atomic<bool> reportedPending{false};
+unsigned reportedDraw=0; MBVec3 center{},spawn{}; MBState state{};
 float yaw=0; std::chrono::steady_clock::time_point last;
 struct Runtime {
  HMODULE sm=nullptr,bridge=nullptr,host=nullptr;
@@ -42,13 +48,13 @@ void log(int level,const char* msg){api->Log(level,"MarioWorldTest","%s",msg);}
 std::filesystem::path root(){wchar_t b[32768]{}; DWORD n=GetModuleFileNameW(nullptr,b,32768);if(!n||n==32768)throw std::runtime_error("Cannot resolve game path");return std::filesystem::path(b).parent_path();}
 template<class T> bool bind(T& dst,HMODULE h,const char* name){dst=reinterpret_cast<T>(GetProcAddress(h,name));return dst!=nullptr;}
 bool load(){if(rt.tried)return rt.ready;rt.tried=true;auto dir=root()/L"MarioRuntime";
- auto dll=[&](const wchar_t* n){return LoadLibraryExW((dir/n).c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);};
+ auto dll=[&](const wchar_t* n){auto path=dir/n;auto h=LoadLibraryExW(path.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);if(!h){DWORD err=GetLastError();api->Log(WXL_LOG_ERROR,"MarioWorldTest","DLL load failed: %ls (Win32 %lu)",n,static_cast<unsigned long>(err));}else api->Log(WXL_LOG_INFO,"MarioWorldTest","DLL loaded: %ls",n);return h;};
  rt.sm=dll(L"sm64.dll"); if(!rt.sm)return false;rt.bridge=dll(L"libmario_bridge.dll");if(!rt.bridge)return false;rt.host=dll(L"libmario_client_host.dll");if(!rt.host)return false;
- #define B(field,h,name) if(!bind(rt.field,rt.h,#name))return false
+ #define B(field,h,name) if(!bind(rt.field,rt.h,#name)){api->Log(WXL_LOG_ERROR,"MarioWorldTest","Missing export: %s",#name);return false;}
  B(abi,bridge,mb_abi_version); B(open,bridge,mb_open);B(close,bridge,mb_close);B(update,bridge,mb_update);B(correct,bridge,mb_correct);B(setMetal,bridge,mb_set_metal);B(suspend,bridge,mb_suspend_input);
  B(cabi,host,mc_abi_version);B(poll,host,mc_poll);B(map,host,mc_map_input);B(reset,host,mc_reset_input);B(stop,host,mc_stop_vibration);B(draw,host,mc_d3d9_draw);B(release,host,mc_d3d9_release);
  #undef B
- return rt.ready=rt.abi()==MB_ABI_VERSION&&rt.cabi()==MC_ABI_VERSION;
+ auto b=rt.abi(), h=rt.cabi();api->Log(WXL_LOG_INFO,"MarioWorldTest","Native ABI bridge=%u host=%u",static_cast<unsigned>(b),static_cast<unsigned>(h));return rt.ready=b==MB_ABI_VERSION&&h==MC_ABI_VERSION;
 }
 bool validRom(std::vector<uint8_t>& bytes){
  std::ifstream f(root()/L"MarioRuntime"/L"baserom.us.z64",std::ios::binary|std::ios::ate);if(!f||f.tellg()!=8388608)return false;bytes.resize(8388608);f.seekg(0);if(!f.read(reinterpret_cast<char*>(bytes.data()),bytes.size()))return false;
@@ -59,12 +65,12 @@ bool validRom(std::vector<uint8_t>& bytes){
 }
 void end(){if(!active)return;rt.stop();rt.reset();rt.release();rt.close();active=false;metal=false;log(WXL_LOG_INFO,"Local Mario stopped; WoW character unchanged.");}
 bool sameThread(){return ownerThread==0||ownerThread==GetCurrentThreadId();}
-void __cdecl enter(void*,const void*){inWorld=true;++generation;}
-void __cdecl leave(void*,const void*){inWorld=false;++generation;if(sameThread())end();}
+void __cdecl enter(void*,const void* raw){inWorld=true;++generation;auto a=static_cast<const WorldEnterArgs*>(raw);api->Log(WXL_LOG_INFO,"MarioWorldTest","World enter: map=%u",a?a->mapId:0xffffffffu);}
+void __cdecl leave(void*,const void*){inWorld=false;++generation;request=false;keyHeld=false;log(WXL_LOG_INFO,"World leave received.");if(sameThread())end();}
 void __cdecl lost(void*,const void*){if(sameThread()&&rt.ready)rt.release();}
 float cameraYaw(){auto m=c::GetView();float x=m[2],y=m[6];if(std::isfinite(x)&&std::isfinite(y)&&std::hypot(x,y)>.001f)return std::atan2(y,x);return yaw;}
-bool start(){if(!load()){log(WXL_LOG_ERROR,"Missing/incompatible MarioRuntime libraries; check install and restart.");return false;}std::vector<uint8_t> rom;if(!validRom(rom)){log(WXL_LOG_ERROR,"Missing or wrong US ROM in MarioRuntime.");return false;}
- auto guid=w::ActivePlayerGuid();if(!guid)return false;auto unit=w::ResolveObject(guid,w::kTypeMaskPlayer);if(!unit)return false;float p[3];w::UnitPosition(unit,p);yaw=cameraYaw();center={p[0]+3*std::cos(yaw),p[1]+3*std::sin(yaw),p[2]};if(!mario_test::finite(center))return false;
+bool start(){log(WXL_LOG_INFO,"Spawn attempt started.");if(!load()){log(WXL_LOG_ERROR,"Missing/incompatible MarioRuntime libraries; check install and restart.");return false;}std::vector<uint8_t> rom;if(!validRom(rom)){log(WXL_LOG_ERROR,"Missing or wrong US ROM in MarioRuntime.");return false;}
+ log(WXL_LOG_INFO,"ROM SHA1 verified.");auto guid=w::ActivePlayerGuid();if(!guid){log(WXL_LOG_WARN,"No active player GUID; try again after login.");return false;}auto unit=w::ResolveObject(guid,w::kTypeMaskPlayer);if(!unit){log(WXL_LOG_WARN,"Active player object unavailable.");return false;}float p[3];w::UnitPosition(unit,p);yaw=cameraYaw();center={p[0]+3*std::cos(yaw),p[1]+3*std::sin(yaw),p[2]};if(!mario_test::finite(center)){log(WXL_LOG_WARN,"Nonfinite spawn position.");return false;}
  mario_test::Grid grid;for(int y=0;y<mario_test::Side;++y)for(int x=0;x<mario_test::Side;++x){auto pt=mario_test::point(center,x,y,{center.z,true});float a[]={pt.x,pt.y,center.z+4},b[]={pt.x,pt.y,center.z-4};w::WorldHit hit{};if(w::TraceLine(a,b,hit)&&std::isfinite(hit.pos.z))grid[y*mario_test::Side+x]={hit.pos.z,true};}
  auto mid=grid[(mario_test::Side/2)*mario_test::Side+mario_test::Side/2];if(!mid.valid){log(WXL_LOG_WARN,"No ground under test spawn; try open flat ground.");return false;}
  center.z=mid.z;spawn=center;spawn.z+=.4f;auto tri=mario_test::triangulate(center,grid);if(tri.size()<32){log(WXL_LOG_WARN,"Insufficient local terrain; use a flat open area.");return false;}
@@ -73,14 +79,21 @@ bool start(){if(!load()){log(WXL_LOG_ERROR,"Missing/incompatible MarioRuntime li
 }
 bool focused(){HWND h=GetForegroundWindow();DWORD pid=0;if(h)GetWindowThreadProcessId(h,&pid);return pid==GetCurrentProcessId();}
 bool key(int v){return (GetAsyncKeyState(v)&0x8000)!=0;}
+void queue(const char* origin){if(!request.exchange(true)){requestAt=GetTickCount64();reportedPending=false;api->Log(WXL_LOG_INFO,"MarioWorldTest","Spawn toggle requested via %s",origin);}}
+void pollHotkey(const char* origin){bool pressed=focused()&&key(VK_CONTROL)&&key(VK_F8);bool previous=keyHeld.exchange(pressed);if(pressed&&!previous)queue(origin);}
+void __cdecl input(void*,const void* raw){if(!raw)return;auto a=static_cast<const InputArgs*>(raw);if((a->message==WM_KEYDOWN||a->message==WM_SYSKEYDOWN)&&a->wparam==VK_F8&&focused()&&key(VK_CONTROL)){if(!(a->lparam & (uintptr_t(1)<<30))&&!keyHeld.exchange(true))queue("OnInput Ctrl+F8");}else if((a->message==WM_KEYUP||a->message==WM_SYSKEYUP)&&a->wparam==VK_F8)keyHeld=false;}
+void __cdecl onFrame(void*,const void*){if(frameCount.fetch_add(1)==0)log(WXL_LOG_INFO,"Present callback received.");pollHotkey("Present Ctrl+F8");if(request.load()&&GetTickCount64()-requestAt.load()>2000&&!reportedPending.exchange(true))api->Log(WXL_LOG_WARN,"MarioWorldTest","Request pending: inWorld=%d sceneCallbacks=%u sceneDepth=%d overlay=%d",int(inWorld.load()),sceneCount.load(),int(hasDepth.load()),api->UiIsOpen?api->UiIsOpen():0);}
+void __cdecl panel(void*){api->UiText("Local test only; does not move your WoW character.");api->UiText(inWorld.load()?"World-enter event received.":"Waiting for world-enter event.");api->UiText(sceneCount.load()?"World scene callback received.":"Waiting for world scene callback.");api->UiText(hasDepth.load()?"Scene depth available.":"Scene depth not yet available.");if(api->UiButton("Toggle local Mario (close overlay afterwards)"))queue("F9 overlay button");}
 struct DepthGuard{IDirect3DDevice9* d;IDirect3DSurface9* old=nullptr;bool changed=false;~DepthGuard(){if(changed)d->SetDepthStencilSurface(old);if(old)old->Release();}};
 void __cdecl render(void*,const void* raw){
- if(!raw)return;if(!ownerThread)ownerThread=GetCurrentThreadId();if(!sameThread())return;
- if(currentGeneration!=generation.load()){end();currentGeneration=generation.load();prevToggle=prevMetal=false;}
- if(!inWorld.load())return;auto a=static_cast<const WorldSceneEndArgs*>(raw);if(!a->device||!a->sceneDepth)return;
+ if(!raw)return;auto a=static_cast<const WorldSceneEndArgs*>(raw);hasDepth=a->sceneDepth!=nullptr;
+ if(sceneCount.fetch_add(1)==0)api->Log(WXL_LOG_INFO,"MarioWorldTest","World scene callback received: device=%p depth=%p",a->device,a->sceneDepth);
+ if(!inWorld.load())return;
+ if(!ownerThread)ownerThread=GetCurrentThreadId();if(!sameThread()){if(request.load()&&!reportedPending.exchange(true))log(WXL_LOG_WARN,"World scene callback on unexpected thread; request not executed.");return;}
+ if(currentGeneration!=generation.load()){end();currentGeneration=generation.load();prevMetal=false;reportedDraw=0;}
  try{
- bool focus=focused(),ctrl=focus&&key(VK_CONTROL),toggle=ctrl&&key(VK_F8),cap=ctrl&&key(VK_F9);bool overlay=api->UiIsOpen&&api->UiIsOpen();
- if(toggle&&!prevToggle&&!overlay){if(active)end();else start();}prevToggle=toggle;
+ bool focus=focused(),ctrl=focus&&key(VK_CONTROL),cap=ctrl&&key(VK_F9);bool overlay=api->UiIsOpen&&api->UiIsOpen();
+ if(request.load()&&focus&&!overlay&&request.exchange(false)){if(active)end();else start();reportedDraw=0;}
  if(!active){prevMetal=cap;return;}if(cap&&!prevMetal&&!overlay){metal=!metal;rt.setMetal(metal);}prevMetal=cap;
  auto now=std::chrono::steady_clock::now();float dt=std::clamp(std::chrono::duration<float>(now-last).count(),0.f,.1f);last=now;yaw=cameraYaw();
  MCPad pad{};MCFrame frame{};rt.poll(&pad); // SDK context flags authorize only this local simulation, never a server character.
@@ -88,12 +101,13 @@ void __cdecl render(void*,const void* raw){
  if(frame.active){frame.motion.camera_yaw=yaw;MBUpdate u{};if(rt.update(dt,frame.motion,&u)!=MB_OK){end();return;}state=u.state;for(unsigned i=0;i<u.event_count;++i)api->Log(WXL_LOG_DEBUG,"MarioWorldTest","Local attack %u tick %u",u.events[i].kind,u.events[i].tick);}
  else {rt.suspend();if(focus&&!overlay&&!pad.connected){MBUpdate u{};MBInput input{};input.camera_yaw=yaw;if(rt.update(dt,input,&u)!=MB_OK){end();return;}state=u.state;}}
  if(!mario_test::within(center,state.position)){if(rt.correct(spawn,yaw)!=MB_OK){end();return;}state.position=spawn;return;}
- auto dev=static_cast<IDirect3DDevice9*>(a->device);DepthGuard guard{dev};HRESULT depthHr=dev->GetDepthStencilSurface(&guard.old);if(FAILED(depthHr)&&depthHr!=D3DERR_NOTFOUND)return;if(FAILED(dev->SetDepthStencilSurface(static_cast<IDirect3DSurface9*>(a->sceneDepth))))return;guard.changed=true;
+ if(!a->device||!a->sceneDepth){if(!(reportedDraw&1)){log(WXL_LOG_WARN,"Mario spawned but no device/scene depth; drawing deferred.");reportedDraw|=1;}return;}
+ auto dev=static_cast<IDirect3DDevice9*>(a->device);DepthGuard guard{dev};HRESULT depthHr=dev->GetDepthStencilSurface(&guard.old);if(FAILED(depthHr)&&depthHr!=D3DERR_NOTFOUND){if(!(reportedDraw&2)){api->Log(WXL_LOG_WARN,"MarioWorldTest","GetDepthStencilSurface failed: %08lx",static_cast<unsigned long>(depthHr));reportedDraw|=2;}return;}HRESULT setHr=dev->SetDepthStencilSurface(static_cast<IDirect3DSurface9*>(a->sceneDepth));if(FAILED(setHr)){if(!(reportedDraw&4)){api->Log(WXL_LOG_WARN,"MarioWorldTest","SetDepthStencilSurface failed: %08lx",static_cast<unsigned long>(setHr));reportedDraw|=4;}return;}guard.changed=true;
  D3DMATRIX view{},proj{};std::memcpy(&view,c::GetView(),sizeof(view));std::memcpy(&proj,c::GetProjection(),sizeof(proj));
- for(int i=0;i<4;++i)for(int j=0;j<4;++j)if(!std::isfinite(view.m[i][j])||!std::isfinite(proj.m[i][j]))return;
- HRESULT hr=rt.draw(dev,&view,&proj);if(FAILED(hr)&&hr!=E_FAIL){api->Log(WXL_LOG_ERROR,"MarioWorldTest","D3D9 draw failed: %08lx",static_cast<unsigned long>(hr));end();}
+ for(int i=0;i<4;++i)for(int j=0;j<4;++j)if(!std::isfinite(view.m[i][j])||!std::isfinite(proj.m[i][j])){if(!(reportedDraw&8)){log(WXL_LOG_WARN,"Nonfinite camera matrix; draw deferred.");reportedDraw|=8;}return;}
+ HRESULT hr=rt.draw(dev,&view,&proj);if(hr==E_FAIL&&!(reportedDraw&16)){log(WXL_LOG_WARN,"Renderer returned E_FAIL (mesh/atlas not ready or invalid).");reportedDraw|=16;}if(SUCCEEDED(hr)&&!(reportedDraw&32)){log(WXL_LOG_INFO,"First Mario D3D9 draw submitted successfully.");reportedDraw|=32;}if(FAILED(hr)&&hr!=E_FAIL){api->Log(WXL_LOG_ERROR,"MarioWorldTest","D3D9 draw failed: %08lx",static_cast<unsigned long>(hr));end();}
  }catch(...){log(WXL_LOG_ERROR,"Mario local preview stopped after an exception.");end();}
 }
 }
-extern "C" const WXL_PluginInfo* __cdecl WXL_Query(){static const WXL_PluginInfo info{sizeof(WXL_PluginInfo),WXL_API_VERSION,"MarioWorldTest",500,WXL_CLIENT_BUILD};return &info;}
-extern "C" int __cdecl WXL_Load(const WXL_Api* a){if(!a||a->apiVersion!=WXL_API_VERSION||a->structSize<offsetof(WXL_Api,UiIsOpen)+sizeof(a->UiIsOpen)||!a->Subscribe||!a->Log)return 0;api=a;a->Subscribe(static_cast<uint32_t>(Event::OnWorldEnter),enter,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldLeave),leave,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnDeviceLost),lost,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldSceneEnd),render,nullptr);log(WXL_LOG_INFO,"Loaded; Ctrl+F8 starts local render test in-world. No player or server changes.");return 1;}
+extern "C" const WXL_PluginInfo* __cdecl WXL_Query(){static const WXL_PluginInfo info{sizeof(WXL_PluginInfo),WXL_API_VERSION,"MarioWorldTest",502,WXL_CLIENT_BUILD};return &info;}
+extern "C" int __cdecl WXL_Load(const WXL_Api* a){if(!a||a->apiVersion!=WXL_API_VERSION||a->structSize<offsetof(WXL_Api,UiButton)+sizeof(a->UiButton)||!a->Subscribe||!a->Log)return 0;api=a;a->Subscribe(static_cast<uint32_t>(Event::OnWorldEnter),enter,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldLeave),leave,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnDeviceLost),lost,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldSceneEnd),render,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnInput),input,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnFrame),onFrame,nullptr);if(a->UiAddPanel&&a->UiText&&a->UiButton)a->UiAddPanel("Mario World Test",panel,nullptr);log(WXL_LOG_INFO,"v0.5.2 loaded; Ctrl+F8 or F9 overlay button queues local test. No player or server changes.");return 1;}
