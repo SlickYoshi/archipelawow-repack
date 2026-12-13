@@ -1,0 +1,130 @@
+name: Build Mario test repack
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mario-test-repack
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      MYSQL_VERSION: '8.4.9'
+      BOOST_VERSION: '1.87.0'
+      BOOST_ROOT: C:\local\boost
+      MYSQL_DIR: C:\tools\mysql
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate build input
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseline = Get-Content mario/baseline-release.json -Raw | ConvertFrom-Json
+          if ($baseline.build -ne 'standard' -or $baseline.version -ne '2026.11.22.16' -or $baseline.mysql -ne $env:MYSQL_VERSION -or $baseline.modules.Count -ne 7) { throw 'Unexpected release manifest' }
+          if (!(Test-Path scripts/package.ps1) -or !(Test-Path sql/db_auth) -or !(Test-Path mario/mod-mario/src/mod_mario.cpp)) { throw 'Extract the overlay into the root of a fork of archipelawow-repack.' }
+      - name: Cache build dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ env.BOOST_ROOT }}
+            ${{ env.MYSQL_DIR }}
+          key: mario-repack-${{ runner.os }}-boost-${{ env.BOOST_VERSION }}-mysql-${{ env.MYSQL_VERSION }}
+      - name: Prepare compiler dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (!(Test-Path "$env:BOOST_ROOT\boost\version.hpp")) {
+            $installer = Join-Path $env:RUNNER_TEMP 'boost.exe'
+            $name = "boost_$($env:BOOST_VERSION -replace '\.', '_')-msvc-14.3-64.exe"
+            $url = "https://downloads.sourceforge.net/project/boost/boost-binaries/$env:BOOST_VERSION/$name"
+            for ($attempt=1; $attempt -le 3; $attempt++) {
+              try {
+                Invoke-WebRequest $url -OutFile $installer -UserAgent 'archipelawow-launcher' -ConnectionTimeoutSeconds 60 -OperationTimeoutSeconds 300
+                if ((Get-Item $installer).Length -lt 50MB) { throw 'Invalid Boost download' }
+                break
+              } catch { if ($attempt -eq 3) { throw }; Start-Sleep -Seconds 15 }
+            }
+            $p = Start-Process $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$env:BOOST_ROOT" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw 'Boost installation failed' }
+          }
+          if (!(Test-Path "$env:MYSQL_DIR\bin\mysqld.exe")) {
+            $zip = Join-Path $env:RUNNER_TEMP 'mysql.zip'
+            Invoke-WebRequest "https://cdn.mysql.com/archives/mysql-8.4/mysql-$env:MYSQL_VERSION-winx64.zip" -OutFile $zip -UserAgent 'Mozilla/5.0'
+            7z x $zip "-o$env:RUNNER_TEMP" -y | Out-Null
+            New-Item -ItemType Directory -Force (Split-Path $env:MYSQL_DIR) | Out-Null
+            Move-Item (Join-Path $env:RUNNER_TEMP "mysql-$env:MYSQL_VERSION-winx64") $env:MYSQL_DIR
+          }
+          $ssl = @($env:OPENSSL_ROOT_DIR, 'C:\Program Files\OpenSSL','C:\Program Files\OpenSSL-Win64') | Where-Object { $_ -and (Test-Path "$_\include\openssl\opensslv.h") } | Select-Object -First 1
+          if (!$ssl) { throw 'Missing OpenSSL development files' }
+          "OPENSSL_ROOT_DIR=$ssl" >> $env:GITHUB_ENV
+      - name: Fetch exact installed revisions and Mario module
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $baseline = Get-Content mario/baseline-release.json -Raw | ConvertFrom-Json
+          function Get-PinnedRepo($entry, [string]$path) {
+            if ($entry.commit -notmatch '^[0-9a-f]{40}$' -or $entry.repository -notmatch '^https://github\.com/[\w.-]+/[\w.-]+$') { throw 'Invalid pinned repository' }
+            New-Item -ItemType Directory -Force $path | Out-Null
+            git -C $path init
+            git -C $path remote add origin $entry.repository
+            git -C $path fetch --depth 1 origin $entry.commit
+            git -C $path checkout --detach FETCH_HEAD
+            if ((git -C $path rev-parse HEAD).Trim() -ne $entry.commit) { throw "Wrong revision: $path" }
+          }
+          Get-PinnedRepo $baseline.azerothcore 'azerothcore'
+          foreach ($mod in $baseline.modules) {
+            if ($mod.name -notmatch '^mod-[a-z0-9-]+$') { throw 'Invalid module folder name' }
+            Get-PinnedRepo $mod "azerothcore/modules/$($mod.name)"
+          }
+          Copy-Item mario/mod-mario azerothcore/modules/mod-mario -Recurse
+      - name: Configure static server build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S azerothcore -B build -A x64 `
+            "-DCMAKE_INSTALL_PREFIX=$env:GITHUB_WORKSPACE\install" `
+            -DAPPS_BUILD=all -DTOOLS_BUILD=all -DSCRIPTS=static -DMODULES=static `
+            -DBUILD_TESTING=OFF -DWITH_WARNINGS=OFF `
+            "-DMYSQL_INCLUDE_DIR=$env:MYSQL_DIR\include" `
+            "-DMYSQL_LIBRARY=$env:MYSQL_DIR\lib\libmysql.lib" `
+            "-DMYSQL_EXECUTABLE=$env:MYSQL_DIR\bin\mysql.exe"
+      - name: Compile and install
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake --build build --config Release --parallel 4
+          cmake --install build --config Release
+      - name: Package using upstream repack layout
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package.ps1 -CoreInstallDir install -CoreSourceDir azerothcore -MySqlDir $env:MYSQL_DIR -OpenSslDir $env:OPENSSL_ROOT_DIR -OutputDir package
+          if (!(Test-Path package/server/bin/worldserver.exe) -or !(Test-Path package/server/source/modules/mod-mario/data/sql)) { throw 'Mario repack output incomplete' }
+          # This artifact is deliberately not an official launcher update.
+          $baseline = Get-Content mario/baseline-release.json -Raw | ConvertFrom-Json
+          $baseline.version = "$(Get-Date -AsUTC -Format 'yyyy.M.d').$env:GITHUB_RUN_NUMBER"
+          $baseline.build = 'mario-test'
+          $baseline.builtAt = (Get-Date -AsUTC).ToString('o')
+          $baseline.repository = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          $baseline.modules += [PSCustomObject]@{name='mod-mario';repository=$baseline.repository;commit=$env:GITHUB_SHA}
+          $baseline | ConvertTo-Json -Depth 6 | Set-Content package/server/release.json
+          Copy-Item mario package/mario-support -Recurse
+          Copy-Item MARIO_BUILD.md package/MARIO_BUILD.md
+      - name: Archive test repack
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location package
+          7z a -tzip -mx=5 ../ArchipelaWoW-Mario-TEST.zip server mysql mario-support MARIO_BUILD.md
+          Pop-Location
+          Get-FileHash ArchipelaWoW-Mario-TEST.zip -Algorithm SHA256 | Format-List | Out-File SHA256.txt
+      - name: Upload test artifact (not a launcher release)
+        uses: actions/upload-artifact@v7
+        with:
+          name: ArchipelaWoW-Mario-TEST
+          path: |
+            ArchipelaWoW-Mario-TEST.zip
+            SHA256.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
