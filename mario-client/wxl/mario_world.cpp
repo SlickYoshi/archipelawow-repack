@@ -8,6 +8,7 @@
 #include "game/Camera.hpp"
 #include "game/World.hpp"
 #include "game/Pick.hpp"
+#include "game/Script.hpp"
 // WinUser.h defines MB_OK for MessageBox. The bridge uses the same name
 // for its zero-valued success enum. This translation unit does not use MessageBox.
 #ifdef MB_OK
@@ -15,6 +16,7 @@
 #endif
 #include "mario_client.h"
 #include "terrain_patch.h"
+#include "weapon_trigger.h"
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -24,11 +26,18 @@
 #include <cmath>
 #include <algorithm>
 #include <stdexcept>
+#include <cstdlib>
+#include <limits>
 namespace {
 using namespace wxl::events;
-namespace w=wxl::game::world; namespace c=wxl::game::camera;
+namespace w=wxl::game::world; namespace c=wxl::game::camera; namespace script=wxl::game::script;
 const WXL_Api* api=nullptr;
-std::atomic<bool> inWorld{false}; std::atomic<unsigned> generation{0};
+std::atomic<bool> inWorld{false}; // confirmed by live player, not solely by enter event
+std::atomic<bool> enterSeen{false}; std::atomic<bool> gearShown{false};
+std::atomic<unsigned long long> lastSceneTick{0};
+unsigned long long playerGuid=0; int playerMap=-1; unsigned long long lastGearPoll=0;
+mario_test::WeaponTrigger weapon; bool luaWarning=false; const char* lastPlayerWait=nullptr;
+ std::atomic<unsigned> generation{0};
 unsigned currentGeneration=0; DWORD ownerThread=0; bool active=false,metal=false,prevMetal=false;
 std::atomic<bool> request{false}, keyHeld{false};
 std::atomic<unsigned> sceneCount{0}, frameCount{0};
@@ -65,10 +74,53 @@ bool validRom(std::vector<uint8_t>& bytes){
 }
 void end(){if(!active)return;rt.stop();rt.reset();rt.release();rt.close();active=false;metal=false;log(WXL_LOG_INFO,"Local Mario stopped; WoW character unchanged.");}
 bool sameThread(){return ownerThread==0||ownerThread==GetCurrentThreadId();}
-void __cdecl enter(void*,const void* raw){inWorld=true;++generation;auto a=static_cast<const WorldEnterArgs*>(raw);api->Log(WXL_LOG_INFO,"MarioWorldTest","World enter: map=%u",a?a->mapId:0xffffffffu);}
-void __cdecl leave(void*,const void*){inWorld=false;++generation;request=false;keyHeld=false;log(WXL_LOG_INFO,"World leave received.");if(sameThread())end();}
+void __cdecl enter(void*,const void* raw){enterSeen=true;++generation;auto a=static_cast<const WorldEnterArgs*>(raw);api->Log(WXL_LOG_INFO,"MarioWorldTest","World enter: map=%u",a?a->mapId:0xffffffffu);}
+void __cdecl leave(void*,const void*){inWorld=false;enterSeen=false;gearShown=false;++generation;request=false;keyHeld=false;log(WXL_LOG_INFO,"World leave received.");if(sameThread())end();}
 void __cdecl lost(void*,const void*){if(sameThread()&&rt.ready)rt.release();}
 float cameraYaw(){auto m=c::GetView();float x=m[2],y=m[6];if(std::isfinite(x)&&std::isfinite(y)&&std::hypot(x,y)>.001f)return std::atan2(y,x);return yaw;}
+// Query the existing Wrath Lua APIs through the pinned WXL SDK. These reads do not cast,
+// send packets, alter inventory, or register new Lua globals. Only used in the world-scene callback.
+struct LuaStack {void* L;int top;~LuaStack(){script::SetTop(L,top);}};
+bool playerLuaReady(){
+ auto L=script::Context();if(!L)return false;LuaStack guard{L,script::StackTop(L)};
+ script::PushGlobal(L,"UnitGUID");if(script::Type(L,-1)!=script::kTypeFunction)return false;
+ script::PushString(L,"player");if(script::PCall(L,1,1,0)!=0)return false;
+ if(!script::IsString(L,-1))return false;auto g=script::ToString(L,-1);return g&&*g;
+}
+bool readWeapon(uint32_t& id){
+ auto L=script::Context();if(!L)return false;LuaStack guard{L,script::StackTop(L)};
+ // Prefer the numeric API, but older UI builds may only expose the item-link API.
+ script::PushGlobal(L,"GetInventoryItemID");
+ if(script::Type(L,-1)==script::kTypeFunction){
+  script::PushString(L,"player");script::PushNumber(L,16);if(script::PCall(L,2,1,0)==0&&script::IsNumber(L,-1)){
+   double n=script::ToNumber(L,-1);if(std::isfinite(n)&&n>=0&&n<=4294967295.0&&std::floor(n)==n){id=static_cast<uint32_t>(n);return true;}
+  }
+ }
+ script::SetTop(L,guard.top);script::PushGlobal(L,"GetInventoryItemLink");if(script::Type(L,-1)!=script::kTypeFunction)return false;
+ script::PushString(L,"player");script::PushNumber(L,16);if(script::PCall(L,2,1,0)!=0)return false;
+ if(script::Type(L,-1)==script::kTypeNil){id=0;return true;}
+ auto link=script::ToString(L,-1);auto part=link?std::strstr(link,"item:"):nullptr;if(!part)return false;
+ char* endp=nullptr;auto n=std::strtoul(part+5,&endp,10);if(endp==part+5||(*endp!=':'&&*endp!='|')||!n)return false;
+ id=static_cast<uint32_t>(n);return true;
+}
+void clearPlayer(){end();playerGuid=0;playerMap=-1;lastGearPoll=0;weapon.reset();gearShown=false;inWorld=false;luaWarning=false;}
+bool waitPlayer(const char* reason){if(playerGuid)clearPlayer();if(!lastPlayerWait||std::strcmp(lastPlayerWait,reason)!=0){lastPlayerWait=reason;api->Log(WXL_LOG_INFO,"MarioWorldTest","Waiting for live player: %s",reason);}return false;}
+bool livePlayer(){
+ // Character selection and loading screens can render world scenery too. Require the
+ // actual player unit, a valid map and a live Lua player token before touching its object.
+ if(!playerLuaReady())return waitPlayer("Lua player GUID unavailable");
+ int map=w::CurrentMapId();if(map<0)return waitPlayer("no current map");
+ auto guid=w::ActivePlayerGuid();if(!guid)return waitPlayer("no active player GUID");
+ auto unit=w::ResolveObject(guid,w::kTypeMaskPlayer);if(!unit)return waitPlayer("active player object not resolved");
+ float p[3];w::UnitPosition(unit,p);if(!mario_test::finite({p[0],p[1],p[2]}))return waitPlayer("player position invalid");
+ if(guid!=playerGuid||map!=playerMap){clearPlayer();playerGuid=guid;playerMap=map;api->Log(WXL_LOG_INFO,"MarioWorldTest","Live player confirmed: map=%d (world-enter event seen=%d)",map,int(enterSeen.load()));}
+ lastPlayerWait=nullptr;inWorld=true;return true;
+}
+void pollWeapon(){auto now=GetTickCount64();if(lastGearPoll&&now-lastGearPoll<250)return;lastGearPoll=now;uint32_t id=0;
+ if(!readWeapon(id)){if(!luaWarning){log(WXL_LOG_WARN,"Main-hand item query unavailable; manual preview still works.");luaWarning=true;}return;}
+ luaWarning=false;bool changed=!weapon.known||weapon.equipped!=mario_test::isMarioWeapon(id);weapon.observe(id);gearShown=weapon.equipped;
+ if(changed)api->Log(WXL_LOG_INFO,"MarioWorldTest","Main-hand item=%u Mario weapon=%d",id,int(weapon.equipped));
+}
 bool start(){log(WXL_LOG_INFO,"Spawn attempt started.");if(!load()){log(WXL_LOG_ERROR,"Missing/incompatible MarioRuntime libraries; check install and restart.");return false;}std::vector<uint8_t> rom;if(!validRom(rom)){log(WXL_LOG_ERROR,"Missing or wrong US ROM in MarioRuntime.");return false;}
  log(WXL_LOG_INFO,"ROM SHA1 verified.");auto guid=w::ActivePlayerGuid();if(!guid){log(WXL_LOG_WARN,"No active player GUID; try again after login.");return false;}auto unit=w::ResolveObject(guid,w::kTypeMaskPlayer);if(!unit){log(WXL_LOG_WARN,"Active player object unavailable.");return false;}float p[3];w::UnitPosition(unit,p);yaw=cameraYaw();center={p[0]+3*std::cos(yaw),p[1]+3*std::sin(yaw),p[2]};if(!mario_test::finite(center)){log(WXL_LOG_WARN,"Nonfinite spawn position.");return false;}
  mario_test::Grid grid;for(int y=0;y<mario_test::Side;++y)for(int x=0;x<mario_test::Side;++x){auto pt=mario_test::point(center,x,y,{center.z,true});float a[]={pt.x,pt.y,center.z+4},b[]={pt.x,pt.y,center.z-4};w::WorldHit hit{};if(w::TraceLine(a,b,hit)&&std::isfinite(hit.pos.z))grid[y*mario_test::Side+x]={hit.pos.z,true};}
@@ -82,18 +134,20 @@ bool key(int v){return (GetAsyncKeyState(v)&0x8000)!=0;}
 void queue(const char* origin){if(!request.exchange(true)){requestAt=GetTickCount64();reportedPending=false;api->Log(WXL_LOG_INFO,"MarioWorldTest","Spawn toggle requested via %s",origin);}}
 void pollHotkey(const char* origin){bool pressed=focused()&&key(VK_CONTROL)&&key(VK_F8);bool previous=keyHeld.exchange(pressed);if(pressed&&!previous)queue(origin);}
 void __cdecl input(void*,const void* raw){if(!raw)return;auto a=static_cast<const InputArgs*>(raw);if((a->message==WM_KEYDOWN||a->message==WM_SYSKEYDOWN)&&a->wparam==VK_F8&&focused()&&key(VK_CONTROL)){if(!(a->lparam & (uintptr_t(1)<<30))&&!keyHeld.exchange(true))queue("OnInput Ctrl+F8");}else if((a->message==WM_KEYUP||a->message==WM_SYSKEYUP)&&a->wparam==VK_F8)keyHeld=false;}
-void __cdecl onFrame(void*,const void*){if(frameCount.fetch_add(1)==0)log(WXL_LOG_INFO,"Present callback received.");pollHotkey("Present Ctrl+F8");if(request.load()&&GetTickCount64()-requestAt.load()>2000&&!reportedPending.exchange(true))api->Log(WXL_LOG_WARN,"MarioWorldTest","Request pending: inWorld=%d sceneCallbacks=%u sceneDepth=%d overlay=%d",int(inWorld.load()),sceneCount.load(),int(hasDepth.load()),api->UiIsOpen?api->UiIsOpen():0);}
-void __cdecl panel(void*){api->UiText("Local test only; does not move your WoW character.");api->UiText(inWorld.load()?"World-enter event received.":"Waiting for world-enter event.");api->UiText(sceneCount.load()?"World scene callback received.":"Waiting for world scene callback.");api->UiText(hasDepth.load()?"Scene depth available.":"Scene depth not yet available.");if(api->UiButton("Toggle local Mario (close overlay afterwards)"))queue("F9 overlay button");}
+void __cdecl onFrame(void*,const void*){if(frameCount.fetch_add(1)==0)log(WXL_LOG_INFO,"Present callback received.");pollHotkey("Present Ctrl+F8");if(sameThread()&&active&&GetTickCount64()-lastSceneTick.load()>3000){clearPlayer();log(WXL_LOG_INFO,"World scene inactive; local preview stopped.");}if(request.load()&&GetTickCount64()-requestAt.load()>2000&&!reportedPending.exchange(true))api->Log(WXL_LOG_WARN,"MarioWorldTest","Request pending: inWorld=%d sceneCallbacks=%u sceneDepth=%d overlay=%d",int(inWorld.load()),sceneCount.load(),int(hasDepth.load()),api->UiIsOpen?api->UiIsOpen():0);}
+void __cdecl panel(void*){api->UiText("Local test only; does not move your WoW character.");api->UiText(inWorld.load()?"Live player confirmed.":"Waiting for live player.");api->UiText(gearShown.load()?"Mario main-hand weapon equipped.":"No Mario main-hand weapon detected.");api->UiText(sceneCount.load()?"World scene callback received.":"Waiting for world scene callback.");api->UiText(hasDepth.load()?"Scene depth available.":"Scene depth not yet available.");if(api->UiButton("Toggle local Mario (close overlay afterwards)"))queue("F9 overlay button");}
 struct DepthGuard{IDirect3DDevice9* d;IDirect3DSurface9* old=nullptr;bool changed=false;~DepthGuard(){if(changed)d->SetDepthStencilSurface(old);if(old)old->Release();}};
 void __cdecl render(void*,const void* raw){
  if(!raw)return;auto a=static_cast<const WorldSceneEndArgs*>(raw);hasDepth=a->sceneDepth!=nullptr;
  if(sceneCount.fetch_add(1)==0)api->Log(WXL_LOG_INFO,"MarioWorldTest","World scene callback received: device=%p depth=%p",a->device,a->sceneDepth);
- if(!inWorld.load())return;
+ lastSceneTick=GetTickCount64();
  if(!ownerThread)ownerThread=GetCurrentThreadId();if(!sameThread()){if(request.load()&&!reportedPending.exchange(true))log(WXL_LOG_WARN,"World scene callback on unexpected thread; request not executed.");return;}
- if(currentGeneration!=generation.load()){end();currentGeneration=generation.load();prevMetal=false;reportedDraw=0;}
+ if(currentGeneration!=generation.load()){clearPlayer();currentGeneration=generation.load();prevMetal=false;reportedDraw=0;}
  try{
+ if(!livePlayer())return;
+ pollWeapon();
  bool focus=focused(),ctrl=focus&&key(VK_CONTROL),cap=ctrl&&key(VK_F9);bool overlay=api->UiIsOpen&&api->UiIsOpen();
- if(request.load()&&focus&&!overlay&&request.exchange(false)){if(active)end();else start();reportedDraw=0;}
+ if(focus&&!overlay&&(request.load()||weapon.pending)){bool manual=request.exchange(false),action=false;bool wanted=weapon.desired(manual,active,action);if(action){if(!wanted)end();else if(!active)start();reportedDraw=0;}}
  if(!active){prevMetal=cap;return;}if(cap&&!prevMetal&&!overlay){metal=!metal;rt.setMetal(metal);}prevMetal=cap;
  auto now=std::chrono::steady_clock::now();float dt=std::clamp(std::chrono::duration<float>(now-last).count(),0.f,.1f);last=now;yaw=cameraYaw();
  MCPad pad{};MCFrame frame{};rt.poll(&pad); // SDK context flags authorize only this local simulation, never a server character.
@@ -109,5 +163,5 @@ void __cdecl render(void*,const void* raw){
  }catch(...){log(WXL_LOG_ERROR,"Mario local preview stopped after an exception.");end();}
 }
 }
-extern "C" const WXL_PluginInfo* __cdecl WXL_Query(){static const WXL_PluginInfo info{sizeof(WXL_PluginInfo),WXL_API_VERSION,"MarioWorldTest",502,WXL_CLIENT_BUILD};return &info;}
-extern "C" int __cdecl WXL_Load(const WXL_Api* a){if(!a||a->apiVersion!=WXL_API_VERSION||a->structSize<offsetof(WXL_Api,UiButton)+sizeof(a->UiButton)||!a->Subscribe||!a->Log)return 0;api=a;a->Subscribe(static_cast<uint32_t>(Event::OnWorldEnter),enter,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldLeave),leave,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnDeviceLost),lost,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldSceneEnd),render,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnInput),input,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnFrame),onFrame,nullptr);if(a->UiAddPanel&&a->UiText&&a->UiButton)a->UiAddPanel("Mario World Test",panel,nullptr);log(WXL_LOG_INFO,"v0.5.2 loaded; Ctrl+F8 or F9 overlay button queues local test. No player or server changes.");return 1;}
+extern "C" const WXL_PluginInfo* __cdecl WXL_Query(){static const WXL_PluginInfo info{sizeof(WXL_PluginInfo),WXL_API_VERSION,"MarioWorldTest",503,WXL_CLIENT_BUILD};return &info;}
+extern "C" int __cdecl WXL_Load(const WXL_Api* a){if(!a||a->apiVersion!=WXL_API_VERSION||a->structSize<offsetof(WXL_Api,UiButton)+sizeof(a->UiButton)||!a->Subscribe||!a->Log)return 0;api=a;a->Subscribe(static_cast<uint32_t>(Event::OnWorldEnter),enter,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldLeave),leave,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnDeviceLost),lost,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldSceneEnd),render,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnInput),input,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnFrame),onFrame,nullptr);if(a->UiAddPanel&&a->UiText&&a->UiButton)a->UiAddPanel("Mario World Test",panel,nullptr);log(WXL_LOG_INFO,"v0.5.3 loaded; live-player check and Mario heirloom weapon auto-preview. Ctrl+F8 or F9 manual test. No player or server changes.");return 1;}

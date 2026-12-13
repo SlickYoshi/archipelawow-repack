@@ -1,0 +1,4 @@
+#include "weapon_trigger.h"
+#include <cassert>
+int main(){using namespace mario_test;unsigned n=0;for(unsigned id=909999;id<=914032;++id)if(isMarioWeapon(id))++n;assert(n==252);assert(isMarioWeapon(910014));assert(isMarioWeapon(914030));assert(!isMarioWeapon(910015));assert(!isMarioWeapon(914032));
+ WeaponTrigger t;bool action; t.observe(0);assert(!t.desired(false,false,action)&&!action);t.observe(910014);assert(t.desired(false,false,action)&&action);t.observe(910030);assert(t.desired(false,true,action)&&!action);assert(!t.desired(true,true,action)&&action);t.observe(910046);assert(!t.desired(false,false,action)&&!action);t.observe(0);assert(!t.desired(false,true,action)&&action);t.observe(914030);assert(t.desired(true,false,action)&&action);t.reset();t.observe(914030);assert(t.desired(false,false,action)&&action);}
