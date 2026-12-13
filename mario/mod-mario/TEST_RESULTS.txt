@@ -1,0 +1,9 @@
+Tree 0 capstone reachable at 51 points
+Tree 1 capstone reachable at 51 points
+Tree 2 capstone reachable at 51 points
+PASS: budget, prerequisites, 51-point capstones, persistence encoding, spell selection, max ranks.
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.004s
+
+OK

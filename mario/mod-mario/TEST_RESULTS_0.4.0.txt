@@ -1,0 +1,10 @@
+Linux x86-64, supplied ROM, previously built actual libsm64 from uploaded source and model inputs. Both bridge and host recompiled against upstream actual API and linked on Linux. No Windows SDK/MinGW/wine, physical controller or running WoW realm here.
+PASS read-only exact WoW.exe SHA-256 / x86 PE32 fingerprint.
+PASS CTest 4/4: bridge contract (mock), server attack policy, Python preview contract (mock), controller input contract (synthetic).
+PASS real libsm64 controller analog movement: 24 ticks, partial 1.66 yards, full 8.57 yards.
+PASS real libsm64 B button punch-punch-kick [1,1,2].
+PASS real libsm64 A jump and landing, peak 3.58 yards.
+PASS real libsm64 focus/menu simulation gating and held attack suppression.
+PASS prior real bridge smoke tests: floor, wall, all four camera-relative movement directions, native attack timing, ground pound, Metal flag, correction, 2256 animated vertices and 180224 RGBA atlas bytes.
+PASS talent budget/prerequisites/51-point capstones, persistence encoding and spell selection; gear 4032 IDs, level and achievement gates; Python spell DBC synthetic 1 test, gear synthetic 3 tests.
+NOT TESTED: Windows compilation, physical XInput polling/vibration, D3D9 draw/state restoration, in-game rendering/movement, WoW camera and collision, network combat, live server build or SQL import. Native controller input tests used synthetic controller states, not physical hardware. No DB or user executable was modified. No binaries or ROM shipped.

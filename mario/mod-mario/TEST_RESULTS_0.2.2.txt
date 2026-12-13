@@ -1,0 +1,41 @@
+mod-mario 0.2.2 — real native integration, Linux x86-64
+Inputs: supplied libsm64-master.zip, two pasted C sources (outer Markdown fences removed), supplied US ROM verified by SHA-1 in preview.py. Upstream importer completed offline. Source contents not independently compared byte-for-byte with pinned remote.
+GNU make lib and CMake real bridge build completed (upstream compiler warnings, no build errors). build_native.py also completed end-to-end. No Windows build performed.
+
+Real library tests:
+PASS ROM initialization, idle floor, mesh (2256 vertices), RGBA atlas (180224 bytes)
+PASS four camera-relative movement directions
+PASS one-sided wall collision (stopped at x=11.00)
+PASS jump and landing (peak 3.58 yards)
+PASS native punch-punch-kick hints: [(35, 1), (47, 1), (58, 2)]
+PASS ground-pound landing hint (one event)
+PASS Metal Cap flag set/clear (not visual material or WoW mitigation)
+PASS local position correction
+Real-library smoke tests passed; no Warcraft process or network involved.
+
+Mock regression tests:
+Internal ctest changing into directory: /tmp/mario_work/bridgebuild
+Test project /tmp/mario_work/bridgebuild
+    Start 1: bridge_contract
+1/3 Test #1: bridge_contract ..................   Passed    0.01 sec
+    Start 2: server_attack_policy
+2/3 Test #2: server_attack_policy .............   Passed    0.00 sec
+    Start 3: python_preview_contract
+3/3 Test #3: python_preview_contract ..........   Passed    0.65 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Total Test time (real) =   0.67 sec
+
+Talent and synthetic DBC regression:
+Tree 0 capstone reachable at 51 points
+Tree 1 capstone reachable at 51 points
+Tree 2 capstone reachable at 51 points
+PASS: budget, prerequisites, 51-point capstones, persistence encoding, spell selection, max ranks.
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.003s
+
+OK
+
+Corrections: input camera/strafe direction mapping; removed coincident reversed wall faces (these previously allowed traversal). One-sided wall tested only. Scale remains provisional. All game-client/rendering/network/actual Warcraft combat and full AzerothCore compilation are untested. Metal tested as state flag only. No copyrighted ROM/model source, generated geometry or compiled native binary bundled.

@@ -1,0 +1,7 @@
+[worldserver]
+# Disabled by default: enable only after both client and server Spell.dbc are patched.
+Mario.Enable = 0
+# Enrollment for ordinary accounts. Leave 0 on test realms until ready.
+Mario.PublicEnrollment = 0
+# Experimental trainer-managed heirlooms (requires new SQL). Warrior carrier only.
+Mario.Gear.Enable = 0

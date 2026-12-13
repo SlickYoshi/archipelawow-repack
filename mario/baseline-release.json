@@ -1,0 +1,48 @@
+{
+  "version": "2026.11.22.16",
+  "build": "standard",
+  "builtAt": "2026-11-22T17:19:57.0717473Z",
+  "repository": "https://github.com/r-o-b-o-t-o/archipelawow-repack",
+  "azerothcore": {
+    "repository": "https://github.com/azerothcore/azerothcore-wotlk",
+    "commit": "7712427425dd893e18481826e4bbed56c31467a8"
+  },
+  "modules": [
+    {
+      "name": "mod-ah-bot-plus",
+      "repository": "https://github.com/NathanHandley/mod-ah-bot-plus",
+      "commit": "f685832994c825f90aa5a3dc0e1620aa568e875b"
+    },
+    {
+      "name": "mod-autobalance",
+      "repository": "https://github.com/azerothcore/mod-autobalance",
+      "commit": "1d707cb61a0962ab01e4123681e2d3b66cc558a2"
+    },
+    {
+      "name": "mod-dungeon-respawn",
+      "repository": "https://github.com/r-o-b-o-t-o/mod-dungeon-respawn",
+      "commit": "f5a9a48e9818903ffc5ebaa280cfdc66114fce5d"
+    },
+    {
+      "name": "mod-i-found-your-sword",
+      "repository": "https://github.com/r-o-b-o-t-o/mod-i-found-your-sword",
+      "commit": "a4b982aba8ad5033fa34a881eebf73f84a0a15e5"
+    },
+    {
+      "name": "mod-questie-bridge",
+      "repository": "https://github.com/Aldori15/mod-questie-bridge",
+      "commit": "42906452b0f62b817396d934c6f0922e71f61827"
+    },
+    {
+      "name": "mod-solo-lfg",
+      "repository": "https://github.com/azerothcore/mod-solo-lfg",
+      "commit": "3821fe1d108ade8d2b7ad6611e41154e05864c65"
+    },
+    {
+      "name": "mod-transmog",
+      "repository": "https://github.com/azerothcore/mod-transmog",
+      "commit": "d309745c9151ff2ea4202204c1efa991848414bf"
+    }
+  ],
+  "mysql": "8.4.9"
+}

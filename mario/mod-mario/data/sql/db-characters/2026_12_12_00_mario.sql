@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS `mod_mario_build` (
+ `guid` INT UNSIGNED NOT NULL,
+ `ranks` VARCHAR(56) CHARACTER SET ascii NOT NULL,
+ PRIMARY KEY (`guid`)
+) ENGINE=InnoDB;

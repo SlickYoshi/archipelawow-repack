@@ -1,0 +1,6 @@
+Source checkout: 724db589bbc52d2ebfd778b1e6f7a8c697278f8a (provided ZIP).
+PASS: GNU C++20 syntax-only compilation of mod_mario.cpp with supplied core and dependency headers, including revised gear runtime and previous aura registration fix. No full linked worldserver build.
+PASS: standalone C++ gear policy: 4032 distinct IDs, role/level/rank mapping, achievement gates.
+PASS: Python gear tests: 3 tests, SQL reproducibility, stat profiles, monotonic leveling, synthetic Item.dbc preservation and collision/truncation/missing-display refusal.
+PASS: previous C++ talent test and synthetic Spell.dbc test.
+NOT RUN: live MySQL import, real Item.dbc/Spell.dbc generation, worldserver link/startup, in-game item equip, stats, loot/upgrade hooks, client controller integration. Previous native libsm64 tests were not repeated (native bridge unchanged).

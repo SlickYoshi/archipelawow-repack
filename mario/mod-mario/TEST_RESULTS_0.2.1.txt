@@ -1,0 +1,8 @@
+libsm64 source verification milestone 0.2.1
+Uploaded archive commit: fd11813208272b4271d92bd92feb8f3fdbe61be5
+ROM validation: PASS, existing preview validator, original US SHA-1.
+C++ bridge compilation against uploaded real upstream libsm64.h: PASS (Linux object, no linking).
+Native attack/metal flags and selected action constants: checked against upstream sm64.h; match.
+Mock CTest regression: 3/3 PASS (bridge_contract, server_attack_policy, python_preview_contract).
+Offline importer wrapper: PASS using actual upstream importer with synthetic C input fixtures; not actual game geometry.
+Upstream make lib: BLOCKED. Archive omits src/decomp/mario generated files; upstream import-mario-geo.py needs geo.inc.c and model.inc.c from n64decomp/sm64 commit 06ec56df7f951f88da05f468cdcacecba496145a. Network DNS resolution failed. No genuine libsm64 binary built; no real ROM-driven simulation executed. No WoW or AzerothCore live integration tested.

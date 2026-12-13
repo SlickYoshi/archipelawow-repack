@@ -1,0 +1,22 @@
+# Protecting your existing AzerothCore realm
+
+Recompiling C++ does not wipe MySQL. The existing realm is retained if you continue using its existing databases and preserve the data and configuration. The auth and character schemas may have normal core migrations if you upgrade the core version; do not assume those are risk-free. The Mario v0.4.0 package has exactly the same server source and SQL as v0.3.0.
+
+## Before rebuilding or starting the new server
+
+1. Stop worldserver and authserver for a consistent backup, and prevent other services from writing to the realm DB. Use the database names from your actual config (examples below). Keep the previous server executables, source revision, module tree, configuration including connection strings (private), data directory including original DBCs, and original client patch files. Do not reinstall the base databases or run a clean/reset option.
+2. Export all three databases to a new folder, outside the build tree. Example from a Windows Command Prompt or PowerShell with the MySQL client binaries on PATH (replace root and DB names with your actual account and names):
+
+```powershell
+mysqldump -h 127.0.0.1 -u root -p --single-transaction --routines --events --triggers --databases acore_auth acore_characters acore_world --result-file="C:\Backups\acore-before-mario.sql"
+```
+
+Create `C:\Backups` beforehand. Do not overwrite a previous backup; choose a fresh name. `-p` prompts for the password. Check the exit code and resulting non-empty file; verify restoration on a separate MySQL instance using a compatible server version. The database names and CREATE/USE statements are preserved, so never import this dump on your live instance merely to test it. The dump options may require privileges; if denied, use your DB administrator's backup method. Use a compatible MariaDB dump utility if applicable.
+3. Restore a copy to a **separate test DB instance**, with separate server ports/realm settings and copied configuration. Compile using your actual deployed AzerothCore revision, not an unrelated replacement checkout. Keep the live binaries/configuration untouched. Do not point the new worldserver at live DB until validation.
+4. Run `tools/preflight_world.sql` on the copy. For a first install the Mario reservations must be free: custom spell IDs 90000–90131, trainer 900100 and gear entries 910000–914031. Also inspect custom DBCs and modules for ID usage. Check `creature_template_model` and spell bindings by name. The spell SQL deletes rows with this module's ScriptName values and upserts spell proc HitMask, so it can modify existing records if IDs/names overlap. Trainer uses INSERT IGNORE (which could hide a collision); gear SQL is INSERT-only (duplicate keys cause errors). Character SQL creates `mod_mario_build` and `mod_mario_gear` only; no broad character/auth table deletes or drops. Confirm any existing Mario tables have the expected schema before upgrading. No SQL was applied to your databases here.
+5. Generate matching Spell.dbc and Item.dbc from your **current** data, preserving other custom entries. Do not overwrite original DBCs before testing. Note that the core/module updater may apply SQL during startup even if Mario is disabled in config; review updater settings and logs, and do not manually apply a migration twice. Leave `Mario.Enable=0` and `Mario.Gear.Enable=0` until the copy has started cleanly; keep `Mario.PublicEnrollment=0` for admin-only enrollment.
+6. Verify accounts, character counts, inventory, guilds, quests, achievements, existing module behavior and login on the test realm; then use a disposable Warrior to test Mario. Never enroll your main character for the first test. Gear refresh stows ordinary items when possible, replaces generated items and may pause for full bags. Test this before release.
+
+## Rollback
+
+If the new compile fails, keep using the old server binaries and unchanged live DB. If SQL or player data has already changed, reverting the executable alone is not a complete rollback. Restore a verified consistent backup together with its matching old data/DBC and configs on an appropriate database instance. Restoring an older backup discards later progress; if users have played since backup, plan a targeted recovery with a DB administrator instead of blindly restoring. Do not remove custom DBC records while Mario spells or gear are still present in persistent character data. See GEAR.md for maintenance cleanup.
