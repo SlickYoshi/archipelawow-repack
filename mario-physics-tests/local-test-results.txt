@@ -1,0 +1,8 @@
+Protocol bounds, neutral arming, held button/edge latch, sequence rejection, geometry parser and 252 weapon checks passed.
+prime distance 0.0124848 health=2176
+ground pound: peak=3.74001 travel=0 groundpounds=1 boundary_stops=0 actions=80023c 8008a9 3000880 c00023e c400201 
+prime distance 0.0124848 health=2176
+backflip: peak=10.24 travel=6.74951 groundpounds=0 boundary_stops=0 actions=1000883 400047a 800022f c008220 c008221 c400201 
+prime distance 0.0124848 health=2176
+long jump: peak=4.49522 travel=13.68 groundpounds=0 boundary_stops=0 actions=8a7 20462 10208b0 3000888 4000440 4808459 c400201 
+Real Stratholme input-to-authoritative-segment simulation passed. No Warcraft packets/splines executed in this offline test.

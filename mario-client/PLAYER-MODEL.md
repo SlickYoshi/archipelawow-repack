@@ -1,3 +1,5 @@
+> Historical v0.7.0 instructions; the v0.8.0 server pilot is described in MARIO_PHYSICS_V080.md at the repository root.
+
 # Mario playable movement v0.7.0 — first in-game control milestone
 
 This version extends v0.6.1. The Mario heirloom weapon activates the anchored player model. XInput controller input now drives the real Wrath client through normal movement key bindings. Real libsm64 runs at 30 Hz on an invisible flat animation/intent stage. Its horizontal velocity, facing, native attack hints and controller inputs feed a stateful adapter. The actual WoW player still owns the real world position, movement flags, collision, speed and jump arc. There are no raw player position writes, spoofed packets, movement-check changes, database edits, or server-side patches.

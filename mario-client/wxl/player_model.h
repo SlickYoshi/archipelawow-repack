@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 namespace mario_model {
-constexpr unsigned version=700;
+constexpr unsigned version=800;
 constexpr float scale=.65f;
 // Only the two world-scene element queue call sites of the pinned WXL M2.IsDrawable seam.
 constexpr bool worldQueue(uintptr_t ret){return ret==0x00821C77u||ret==0x00822AB5u;}

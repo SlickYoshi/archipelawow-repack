@@ -49,7 +49,7 @@ HRESULT renderState(IDirect3DDevice9* d,bool depth,DWORD vertexFvf){
 }
 extern "C" {
 void mc_d3d9_release(){if(texture)texture->Release();texture=nullptr;owner=nullptr;}
-unsigned mc_d3d9_build(){return 700;}
+unsigned mc_d3d9_build(){return 800;}
 HRESULT mc_d3d9_draw_anchored(IDirect3DDevice9* d,const D3DMATRIX* world,const D3DMATRIX* view,const D3DMATRIX* proj){if(!d||!world||!view||!proj)return E_INVALIDARG;
  int n=mb_copy_mesh(mesh.data(),uint32_t(mesh.size()));if(n<=0||n%3||n>int(mesh.size()))return E_FAIL;
  for(int i=0;i<n;++i){auto& m=mesh[i];if(!std::isfinite(m.position.x)||!std::isfinite(m.position.y)||!std::isfinite(m.position.z)||!std::isfinite(m.u)||!std::isfinite(m.v))return E_FAIL;vertices[i]={m.position.x,m.position.y,m.position.z,D3DCOLOR_ARGB(255,channel(m.r),channel(m.g),channel(m.b)),m.u*float(width)/paddedWidth,m.v};}

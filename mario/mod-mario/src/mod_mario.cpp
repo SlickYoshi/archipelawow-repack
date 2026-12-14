@@ -232,3 +232,6 @@ void AddMarioScripts(){
     RegisterSpellScript(spell_mario_metal_aura);RegisterSpellScript(spell_mario_defense_aura);
     RegisterSpellScript(spell_mario_threat_aura);RegisterSpellScript(spell_mario_frog_aura);
 }
+
+// Physics pilot may only operate on an already enrolled Mario character.
+bool MarioPhysicsEligible(Player const* p){return Current(p).has_value() && GearCurrent(p).has_value();}

@@ -1,2 +1,3 @@
 void AddMarioScripts();
-void Addmod_marioScripts() { AddMarioScripts(); }
+void AddMarioPhysicsPilotScripts();
+void Addmod_marioScripts() { AddMarioScripts(); AddMarioPhysicsPilotScripts(); }

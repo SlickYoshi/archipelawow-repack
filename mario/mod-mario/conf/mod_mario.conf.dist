@@ -5,3 +5,6 @@ Mario.Enable = 0
 Mario.PublicEnrollment = 0
 # Experimental trainer-managed heirlooms (requires new SQL). Warrior carrier only.
 Mario.Gear.Enable = 0
+# Opt-in single admin pilot, static Stratholme map 329 only, no combat.
+Mario.Physics.Enable = 0
+Mario.Physics.AssetDir = "MarioPhysics"
