@@ -1,4 +1,4 @@
-name: Build Mario playable movement v0.7.0
+name: Build Mario physics client v0.8.0
 on:
   workflow_dispatch:
 permissions:
@@ -13,24 +13,24 @@ jobs:
         shell: pwsh
         run: |
           $expected = @{
-            'mario-client/wxl/mario_world.cpp' = 'C0AFE22657893E34A0ADA60E3190E79F3C8BD8E741D2AB7E791B31DFD677519D'
-            'mario-client/wxl/player_model.h' = '86AC1E6A13C010AD9856F484D14DD03E3D84B6EFE3F526AAF0D8A4A09472A76D'
+            'mario-client/wxl/mario_world.cpp' = 'D2EC744286248E901C38506E19AE09E3BCCDFE2FFCDD746CC732BEEDAA8B7A3F'
+            'mario-client/wxl/player_model.h' = '445E5F4F0CF02B5B1CD13F57FA7F7212659C9C269D338405B2508F0A5F5D55AC'
             'mario-client/wxl/physics_driver.h' = '65AC22CFC3C16B8E47D64D22417129CB51E41B7BCDED22FAF779F411FCAF10A0'
             'mario-client/wxl/native_input.h' = 'A1161606F980F7B4BEE08331CC13E6DA0F29CC88EEF6C8AEB8DEBDEE7ACB0CF7'
             'mario-client/wxl/CMakeLists.txt' = '555290B0820FEF4B0B817EDAF1E185CCFD3A773E8062EE08D6B1EB0090781E34'
-            'mario-client/bridge/host/d3d9_renderer.cpp' = 'B445756AE985FE4C1F33FBFE831F577A2B19AF2535BEB3EB5F325F263858CCEF'
+            'mario-client/bridge/host/d3d9_renderer.cpp' = '44A7F9761C6DB5E6CAD0DD60C6A76FCA0218D8C4CEACECB706F724FF11965BF8'
             'mario-client/bridge/host/d3d9_renderer.h' = 'BC2806DE0CBA838CA9D8996B0D60B0DCC19460C66C63C01C7AD80A90928589D1'
             'mario-client/bridge/host/render_projection.h' = '3CB6D3DDEE95BA23C113062390596818FFF3C6BE6AB8D3390F7DE5B54401CDE5'
             'mario-client/bridge/host/mario_client.cpp' = '271484820D16CF6E62F18B712B2BAEF80FD8B36C2C5672298E89C8F18A3CBBA1'
             'mario-client/bridge/src/bridge.cpp' = 'C1172EF939E72D2EB3D2EAC1DF5C1D1F94F2E425828427268E96B94790333B1F'
           }
           foreach ($file in $expected.Keys) {
-            if (!(Test-Path -LiteralPath $file)) { throw "Missing v0.7.0 source: $file" }
+            if (!(Test-Path -LiteralPath $file)) { throw "Missing v0.8.0 source: $file" }
             $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $file)).Replace("`r`n", "`n")
             $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
-            if ($hash -ne $expected[$file]) { throw "Stale/mixed source: $file. Upload ALL files from the v0.7.0 package." }
+            if ($hash -ne $expected[$file]) { throw "Stale/mixed source: $file. Upload ALL files from the v0.8.0 package." }
           }
-          Write-Host 'Verified exact v0.7.0 player model source files.'
+          Write-Host 'Verified exact v0.8.0 player model source files.'
       - name: Checkout pinned client extension framework
         shell: pwsh
         run: |
@@ -105,9 +105,9 @@ jobs:
           foreach ($f in @('Extensions/MarioWorldTest/MarioWorldTest.dll','MarioRuntime/libmario_client_host.dll')) {
             $files[$f]=(Get-FileHash -LiteralPath (Join-Path stage $f) -Algorithm SHA256).Hash
           }
-          [ordered]@{Version='0.7.0'; Commit=$env:GITHUB_SHA; RunId=$env:GITHUB_RUN_ID; Files=$files} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 stage/BuildInfo.json
+          [ordered]@{Version='0.8.0'; Commit=$env:GITHUB_SHA; RunId=$env:GITHUB_RUN_ID; Files=$files} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 stage/BuildInfo.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Mario-Playable-v0.7.0
+          name: Mario-Physics-Client-v0.8.0
           path: stage/
           if-no-files-found: error

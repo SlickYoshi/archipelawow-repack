@@ -1,0 +1,193 @@
+name: Build Mario server physics pilot v0.8.0
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mario-physics-pilot-v080
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      MYSQL_VERSION: '8.4.9'
+      BOOST_VERSION: '1.87.0'
+      BOOST_ROOT: C:\local\boost
+      MYSQL_DIR: C:\tools\mysql
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate build input
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseline = Get-Content mario/baseline-release.json -Raw | ConvertFrom-Json
+          if ($baseline.build -ne 'standard' -or $baseline.version -ne '2026.11.22.16' -or $baseline.mysql -ne $env:MYSQL_VERSION -or $baseline.modules.Count -ne 7) { throw 'Unexpected release manifest' }
+          if (!(Test-Path scripts/package.ps1) -or !(Test-Path sql/db_auth) -or !(Test-Path mario/mod-mario/src/mod_mario.cpp)) { throw 'Extract the overlay into the root of a fork of archipelawow-repack.' }
+          foreach ($f in @('mario/mod-mario/src/MarioPhysicsPilot.cpp','mario/mod-mario/src/MarioPilotPolicy.h','mario/mod-mario/src/mario_bridge.h')) { if (!(Test-Path $f)) {throw "Missing v0.8.0 source: $f"} }
+          if (!(Select-String -Path mario/mod-mario/src/mod_mario_loader.cpp -SimpleMatch 'AddMarioPhysicsPilotScripts();')) { throw 'Physics loader not registered' }
+          if (!(Select-String -Path mario/mod-mario/src/mod_mario.cpp -SimpleMatch 'bool MarioPhysicsEligible(')) { throw 'Missing physics enrollment hook' }
+      - name: Cache build dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ env.BOOST_ROOT }}
+            ${{ env.MYSQL_DIR }}
+          key: mario-repack-${{ runner.os }}-boost-${{ env.BOOST_VERSION }}-mysql-${{ env.MYSQL_VERSION }}
+      - name: Prepare compiler dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (!(Test-Path "$env:BOOST_ROOT\boost\version.hpp")) {
+            $installer = Join-Path $env:RUNNER_TEMP 'boost.exe'
+            $name = "boost_$($env:BOOST_VERSION -replace '\.', '_')-msvc-14.3-64.exe"
+            $url = "https://downloads.sourceforge.net/project/boost/boost-binaries/$env:BOOST_VERSION/$name"
+            for ($attempt=1; $attempt -le 3; $attempt++) {
+              try {
+                Invoke-WebRequest $url -OutFile $installer -UserAgent 'archipelawow-launcher' -ConnectionTimeoutSeconds 60 -OperationTimeoutSeconds 300
+                if ((Get-Item $installer).Length -lt 50MB) { throw 'Invalid Boost download' }
+                break
+              } catch { if ($attempt -eq 3) { throw }; Start-Sleep -Seconds 15 }
+            }
+            $p = Start-Process $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$env:BOOST_ROOT" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw 'Boost installation failed' }
+          }
+          if (!(Test-Path "$env:MYSQL_DIR\bin\mysqld.exe")) {
+            $zip = Join-Path $env:RUNNER_TEMP 'mysql.zip'
+            Invoke-WebRequest "https://cdn.mysql.com/archives/mysql-8.4/mysql-$env:MYSQL_VERSION-winx64.zip" -OutFile $zip -UserAgent 'Mozilla/5.0'
+            7z x $zip "-o$env:RUNNER_TEMP" -y | Out-Null
+            New-Item -ItemType Directory -Force (Split-Path $env:MYSQL_DIR) | Out-Null
+            Move-Item (Join-Path $env:RUNNER_TEMP "mysql-$env:MYSQL_VERSION-winx64") $env:MYSQL_DIR
+          }
+          $ssl = @($env:OPENSSL_ROOT_DIR, 'C:\Program Files\OpenSSL','C:\Program Files\OpenSSL-Win64') | Where-Object { $_ -and (Test-Path "$_\include\openssl\opensslv.h") } | Select-Object -First 1
+          if (!$ssl) { throw 'Missing OpenSSL development files' }
+          "OPENSSL_ROOT_DIR=$ssl" >> $env:GITHUB_ENV
+      - name: Fetch exact installed revisions and Mario module
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $baseline = Get-Content mario/baseline-release.json -Raw | ConvertFrom-Json
+          function Get-PinnedRepo($entry, [string]$path) {
+            if ($entry.commit -notmatch '^[0-9a-f]{40}$' -or $entry.repository -notmatch '^https://github\.com/[\w.-]+/[\w.-]+$') { throw 'Invalid pinned repository' }
+            New-Item -ItemType Directory -Force $path | Out-Null
+            git -C $path init
+            git -C $path remote add origin $entry.repository
+            git -C $path fetch --depth 1 origin $entry.commit
+            git -C $path checkout --detach FETCH_HEAD
+            if ((git -C $path rev-parse HEAD).Trim() -ne $entry.commit) { throw "Wrong revision: $path" }
+          }
+          Get-PinnedRepo $baseline.azerothcore 'azerothcore'
+          foreach ($mod in $baseline.modules) {
+            if ($mod.name -notmatch '^mod-[a-z0-9-]+$') { throw 'Invalid module folder name' }
+            Get-PinnedRepo $mod "azerothcore/modules/$($mod.name)"
+          }
+          Copy-Item mario/mod-mario azerothcore/modules/mod-mario -Recurse
+      - name: Configure static server build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S azerothcore -B build -A x64 `
+            "-DCMAKE_INSTALL_PREFIX=$env:GITHUB_WORKSPACE\install" `
+            -DAPPS_BUILD=all -DTOOLS_BUILD=all -DSCRIPTS=static -DMODULES=static `
+            -DBUILD_TESTING=OFF -DWITH_WARNINGS=OFF `
+            "-DMYSQL_INCLUDE_DIR=$env:MYSQL_DIR\include" `
+            "-DMYSQL_LIBRARY=$env:MYSQL_DIR\lib\libmysql.lib" `
+            "-DMYSQL_EXECUTABLE=$env:MYSQL_DIR\bin\mysql.exe"
+      - name: Compile and install
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake --build build --config Release --parallel 4
+          cmake --install build --config Release
+      - name: Package using upstream repack layout
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package.ps1 -CoreInstallDir install -CoreSourceDir azerothcore -MySqlDir $env:MYSQL_DIR -OpenSslDir $env:OPENSSL_ROOT_DIR -OutputDir package
+          if (!(Test-Path package/server/bin/worldserver.exe) -or !(Test-Path package/server/source/modules/mod-mario/data/sql)) { throw 'Mario repack output incomplete' }
+          # This artifact is deliberately not an official launcher update.
+          $baseline = Get-Content mario/baseline-release.json -Raw | ConvertFrom-Json
+          $baseline.version = "$(Get-Date -AsUTC -Format 'yyyy.M.d').$env:GITHUB_RUN_NUMBER"
+          $baseline.build = 'mario-physics-pilot'
+          $baseline.builtAt = (Get-Date -AsUTC).ToString('o')
+          $baseline.repository = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          $baseline.modules += [PSCustomObject]@{name='mod-mario';repository=$baseline.repository;commit=$env:GITHUB_SHA}
+          $baseline | ConvertTo-Json -Depth 6 | Set-Content package/server/release.json
+          Copy-Item mario package/mario-support -Recurse
+          Copy-Item MARIO_BUILD.md package/MARIO_BUILD.md
+      - name: Archive test repack
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location package
+          7z a -tzip -mx=5 ../ArchipelaWoW-Mario-Physics-v0.8.0.zip server mysql mario-support MARIO_BUILD.md
+          Pop-Location
+          Get-FileHash ArchipelaWoW-Mario-Physics-v0.8.0.zip -Algorithm SHA256 | Format-List | Out-File SHA256.txt
+      - name: Upload test artifact (not a launcher release)
+        uses: actions/upload-artifact@v7
+        with:
+          name: ArchipelaWoW-Mario-Physics-v0.8.0
+          path: |
+            ArchipelaWoW-Mario-Physics-v0.8.0.zip
+            SHA256.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  native-server:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            make
+            python
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+      - name: Build real 64-bit server runtime
+        shell: msys2 {0}
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/libsm64/libsm64.git sm64-server-upstream
+          git -C sm64-server-upstream checkout --detach fd11813208272b4271d92bd92feb8f3fdbe61be5
+          cd sm64-server-upstream
+          python import-mario-geo.py
+          make -j2 lib CC=gcc CXX=g++ OS=Windows_NT LDFLAGS='-lm -shared -static-libgcc'
+          cd ..
+          cmake -S mario-client/bridge -B native-server -G Ninja -DCMAKE_BUILD_TYPE=Release -DMB_BUILD_REAL=ON -DMB_BUILD_TESTS=OFF -DSM64_INCLUDE_DIR="$(cygpath -m "$PWD/sm64-server-upstream/dist/include")" -DSM64_LIBRARY="$(cygpath -m "$PWD/sm64-server-upstream/dist/sm64.dll")" -DCMAKE_SHARED_LINKER_FLAGS='-static-libgcc -static-libstdc++'
+          cmake --build native-server --target mario_bridge --parallel 2
+          mkdir -p server-runtime/Source
+          cp sm64-server-upstream/dist/sm64.dll native-server/libmario_bridge.dll server-runtime/
+          for f in libwinpthread-1.dll libgcc_s_seh-1.dll libstdc++-6.dll; do
+            if [ -f "/mingw64/bin/$f" ]; then cp "/mingw64/bin/$f" server-runtime/; fi
+          done
+          g++ -std=c++17 -I mario/mod-mario/src mario-physics-tests/test_pilot.cpp native-server/libmario_bridge.dll -o server-runtime/pilot-test.exe
+          (cd server-runtime && ./pilot-test.exe)
+          rm server-runtime/pilot-test.exe
+          cp sm64-server-upstream/LICENSE.md server-runtime/Source/libsm64-LICENSE.md
+          git -C sm64-server-upstream archive --format=zip --output="$PWD/server-runtime/Source/libsm64-pinned.zip" HEAD
+          cp -r mario-client/bridge server-runtime/Source/bridge
+          cp mario-physics-tests/test_pilot.cpp mario/mod-mario/src/MarioPilotPolicy.h server-runtime/Source/
+          cp MARIO_PHYSICS_V080.md server-runtime/
+      - name: Verify x64 server DLLs and manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = [ordered]@{}
+          Get-ChildItem server-runtime -Filter *.dll | ForEach-Object {
+            $b=[IO.File]::ReadAllBytes($_.FullName);$p=[BitConverter]::ToInt32($b,60)
+            if ([BitConverter]::ToUInt16($b,$p+4) -ne 0x8664 -or [BitConverter]::ToUInt16($b,$p+24) -ne 0x20b) {throw "Not x64 PE32+: $($_.Name)"}
+            $files[$_.Name]=(Get-FileHash $_.FullName -Algorithm SHA256).Hash
+          }
+          if (!$files.Contains('sm64.dll') -or !$files.Contains('libmario_bridge.dll')) {throw 'Missing server runtime'}
+          [ordered]@{Version='0.8.0'; Architecture='x64'; Commit=$env:GITHUB_SHA; Files=$files} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 server-runtime/BuildInfo.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mario-Physics-ServerRuntime-x64-v0.8.0
+          path: server-runtime/
+          if-no-files-found: error
+          retention-days: 7
