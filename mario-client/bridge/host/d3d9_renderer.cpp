@@ -49,10 +49,16 @@ HRESULT renderState(IDirect3DDevice9* d,bool depth,DWORD vertexFvf){
 }
 extern "C" {
 void mc_d3d9_release(){if(texture)texture->Release();texture=nullptr;owner=nullptr;}
-unsigned mc_d3d9_build(){return 600;}
+unsigned mc_d3d9_build(){return 601;}
 HRESULT mc_d3d9_draw_anchored(IDirect3DDevice9* d,const D3DMATRIX* world,const D3DMATRIX* view,const D3DMATRIX* proj){if(!d||!world||!view||!proj)return E_INVALIDARG;
  int n=mb_copy_mesh(mesh.data(),uint32_t(mesh.size()));if(n<=0||n%3||n>int(mesh.size()))return E_FAIL;
  for(int i=0;i<n;++i){auto& m=mesh[i];if(!std::isfinite(m.position.x)||!std::isfinite(m.position.y)||!std::isfinite(m.position.z)||!std::isfinite(m.u)||!std::isfinite(m.v))return E_FAIL;vertices[i]={m.position.x,m.position.y,m.position.z,D3DCOLOR_ARGB(255,channel(m.r),channel(m.g),channel(m.b)),m.u*float(width)/paddedWidth,m.v};}
+ // A successful DrawPrimitiveUP is not evidence that the model is within the viewport.
+ // Use exactly the three matrices supplied to D3D, including the player anchor.
+ bool visible=false;
+ auto projected=[&](int i){using namespace mario_render;return transform(transform(clip(mesh[i].position,&world->m[0][0]),&view->m[0][0]),&proj->m[0][0]);};
+ for(int i=0;i<n;i+=3)if(mario_render::potentiallyVisible(projected(i),projected(i+1),projected(i+2))){visible=true;break;}
+ if(!visible)return S_FALSE;
  HRESULT hr=upload(d);if(FAILED(hr))return hr;Guard guard{d};if(FAILED(hr=guard.capture()))return hr;
  if(FAILED(hr=renderState(d,true,fvf)))return hr;
  if(FAILED(hr=d->SetTransform(D3DTS_WORLD,world)))return hr;

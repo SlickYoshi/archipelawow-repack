@@ -6,7 +6,7 @@ if (-not $ConfirmTestCopy) {throw 'Select a separate test copy of your private W
 if (Get-Process -Name Wow -ErrorAction SilentlyContinue) {throw 'Close all WoW clients first.'}
 $root=(Resolve-Path -LiteralPath $Client).Path
 $info=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'BuildInfo.json') -Raw | ConvertFrom-Json
-if ($info.Version -ne '0.6.0') {throw 'Wrong artifact version; download Mario-PlayerModel-v0.6.0.'}
+if ($info.Version -ne '0.6.1') {throw 'Wrong artifact version; download Mario-PlayerModel-v0.6.1.'}
 $exe=Join-Path $root 'Wow.exe'
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'aa63a5750d60ef16746c686b3d5e26876d98953eab08b1c026cd0faf78e88cb8') {throw 'Wrong Wow.exe; nothing changed.'}
 $rom=Join-Path $root 'MarioRuntime\baserom.us.z64'
@@ -19,11 +19,11 @@ foreach($f in $files){
  $entry=$info.Files.PSObject.Properties[$f.Replace('\','/')];if(!$entry){throw "Manifest missing $f"}
  if((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.Value){throw "Artifact hash mismatch: $f"}
 }
-$backup=Join-Path $root ('MarioBackups\before-v060-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+$backup=Join-Path $root ('MarioBackups\before-v061-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 foreach($f in $files){$dest=Join-Path $backup $f;New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest)|Out-Null;Copy-Item -LiteralPath (Join-Path $root $f) -Destination $dest}
 try{
  foreach($f in $files){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $root $f) -Force; if((Get-FileHash -LiteralPath (Join-Path $root $f) -Algorithm SHA256).Hash -ne $info.Files.PSObject.Properties[$f.Replace('\','/')].Value){throw "Installed hash mismatch: $f"}}
 }catch{foreach($f in $files){Copy-Item -LiteralPath (Join-Path $backup $f) -Destination (Join-Path $root $f) -Force};throw}
-Write-Host "Installed Mario Player Model 0.6.0 into $root"
+Write-Host "Installed Mario Player Model 0.6.1 into $root"
 Write-Host "Original DLL backups: $backup"
-Write-Host 'Launch Wow.exe directly from this directory, equip Mario Fists. Expect wxl-core.log v600 and Renderer build=600. Ctrl+F8 restores the original character; F9 opens player-model panel.'
+Write-Host 'Launch Wow.exe directly from this directory, equip Mario Fists. Expect wxl-core.log v601 and Renderer build=601. Ctrl+F8 restores the original character; F9 opens player-model panel.'

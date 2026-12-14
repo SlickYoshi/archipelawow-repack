@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 namespace mario_model {
-constexpr unsigned version=600;
+constexpr unsigned version=601;
 constexpr float scale=.65f;
 // Only the two world-scene element queue call sites of the pinned WXL M2.IsDrawable seam.
 constexpr bool worldQueue(uintptr_t ret){return ret==0x00821C77u||ret==0x00822AB5u;}
@@ -17,6 +17,18 @@ inline bool anchor(MBVec3 root,float rootYaw,MBVec3 player,float playerYaw,float
  float a=playerYaw-rootYaw,c=std::cos(a)*s,b=std::sin(a)*s;
  float out[16]={c,b,0,0,-b,c,0,0,0,0,s,0,player.x-root.x*c+root.y*b,player.y-root.x*b-root.y*c,player.z-root.z*s,1};
  std::copy(out,out+16,m);return true;
+}
+// Camera aim point for the local model: preserve the native orbit eye and zoom, but
+// target the middle of Mario instead of a point above his visible body. Reject stale,
+// first-person, invalid or distant/non-player cameras in the caller or here.
+inline bool cameraAim(MBVec3 eye,MBVec3 nativeTarget,MBVec3 player,MBVec3& target){
+ if(!finite(eye)||!finite(nativeTarget)||!finite(player))return false;
+ MBVec3 center{player.x,player.y,player.z+1.0f};
+ float dx=eye.x-center.x,dy=eye.y-center.y,dz=eye.z-center.z;
+ float distance=std::hypot(std::hypot(dx,dy),dz);
+ float targetOffset=std::hypot(std::hypot(nativeTarget.x-player.x,nativeTarget.y-player.y),nativeTarget.z-player.z);
+ if(distance<1.5f||distance>100.f||targetOffset>8.f)return false;
+ target=center;return true;
 }
 struct Motion {
  MBVec3 prev{}; bool have=false; float speed=0,heading=0;

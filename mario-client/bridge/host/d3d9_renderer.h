@@ -11,6 +11,7 @@
 // No hooks, device discovery, character hiding, Present or BeginScene calls.
 extern "C" {
 MC_API unsigned mc_d3d9_build(void);
+// S_FALSE if every triangle is outside the supplied camera clip volume.
 MC_API HRESULT mc_d3d9_draw_anchored(IDirect3DDevice9* device,const D3DMATRIX* world,const D3DMATRIX* view,const D3DMATRIX* projection);
 MC_API HRESULT mc_d3d9_draw(IDirect3DDevice9* device,const D3DMATRIX* view,const D3DMATRIX* projection);
 // Late-scene diagnostics: 0 = independent inset, 1 = world-projected mesh, no depth.
