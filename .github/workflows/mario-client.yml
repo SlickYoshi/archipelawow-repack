@@ -1,4 +1,4 @@
-name: Build Mario client render test
+name: Build Mario player model v0.6.0
 on:
   workflow_dispatch:
 permissions:
@@ -9,6 +9,22 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Reject stale or incomplete player model source
+        shell: pwsh
+        run: |
+          $expected = @{
+            'mario-client/wxl/mario_world.cpp' = '9D8989604CFB24F23D228ACF5413DD84636FD8E34D3EEA441F10EFCFD1D735F9'
+            'mario-client/wxl/player_model.h' = 'A777701C9B9A35DD54D235EA0E9308D4245CBAF797953F76FA812D45C178E40D'
+            'mario-client/bridge/host/d3d9_renderer.cpp' = 'F7B13230A2AC6CD569A8E824B30AB900CFB5FC70E9A936BBE00CA4947225ABFD'
+            'mario-client/bridge/host/d3d9_renderer.h' = '453C5C8572FB2BA974BEAB69E760B952CC24E2233F77CEACFA9FC257B2937CE1'
+          }
+          foreach ($file in $expected.Keys) {
+            if (!(Test-Path -LiteralPath $file)) { throw "Missing v0.6.0 source: $file" }
+            $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $file)).Replace("`r`n", "`n")
+            $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
+            if ($hash -ne $expected[$file]) { throw "Stale/mixed source: $file. Upload ALL files from the v0.6.0 package." }
+          }
+          Write-Host 'Verified exact v0.6.0 player model source files.'
       - name: Checkout pinned client extension framework
         shell: pwsh
         run: |
@@ -48,6 +64,10 @@ jobs:
           done
           g++ -std=c++17 -I mario-client/bridge/include mario-client/wxl/test_terrain.cpp -o terrain-test.exe
           ./terrain-test.exe
+          g++ -std=c++17 -I mario-client/bridge/include mario-client/wxl/test_player_model.cpp -o player-model-test.exe
+          ./player-model-test.exe
+          g++ -std=c++17 -I mario-client/bridge/include mario-client/bridge/host/test_render_projection.cpp -o projection-test.exe
+          ./projection-test.exe
       - name: Build framework, D3D9 proxy, and Mario extension (Win32)
         shell: pwsh
         run: |
@@ -62,7 +82,7 @@ jobs:
           New-Item -ItemType Directory -Force stage/Extensions/MarioWorldTest | Out-Null
           Copy-Item wxl-build/Release/WarcraftXL.dll, wxl-build/Release/d3d9.dll stage/
           Copy-Item mario-wxl/Release/MarioWorldTest.dll stage/Extensions/MarioWorldTest/
-          Copy-Item mario-client/INSTALL-TEST.ps1, mario-client/README.md stage/
+          Copy-Item mario-client/INSTALL-TEST.ps1, mario-client/INSTALL-PLAYER-MODEL.ps1, mario-client/README.md, mario-client/PLAYER-MODEL.md stage/
           New-Item -ItemType Directory -Force stage/Source | Out-Null
           Copy-Item mario-client stage/Source/mario-client -Recurse
           Copy-Item wxl-upstream/LICENSE stage/Source/WarcraftXL-LICENSE.txt
@@ -73,8 +93,13 @@ jobs:
             if ([BitConverter]::ToUInt16($b,$p+4) -ne 0x14c -or [BitConverter]::ToUInt16($b,$p+24) -ne 0x10b) { throw "Not x86 PE32: $($_.Name)" }
             Write-Host "x86 PE32: $($_.Name)"
           }
+          $files=[ordered]@{}
+          foreach ($f in @('Extensions/MarioWorldTest/MarioWorldTest.dll','MarioRuntime/libmario_client_host.dll')) {
+            $files[$f]=(Get-FileHash -LiteralPath (Join-Path stage $f) -Algorithm SHA256).Hash
+          }
+          [ordered]@{Version='0.6.0'; Commit=$env:GITHUB_SHA; RunId=$env:GITHUB_RUN_ID; Files=$files} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 stage/BuildInfo.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Mario-Client-Render-TEST
+          name: Mario-PlayerModel-v0.6.0
           path: stage/
           if-no-files-found: error
