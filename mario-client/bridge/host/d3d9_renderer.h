@@ -10,7 +10,12 @@
 // Matrices are D3D row-vector matrices in Warcraft world XYZ; mesh is world-space.
 // No hooks, device discovery, character hiding, Present or BeginScene calls.
 extern "C" {
+MC_API unsigned mc_d3d9_build(void);
+MC_API HRESULT mc_d3d9_draw_anchored(IDirect3DDevice9* device,const D3DMATRIX* world,const D3DMATRIX* view,const D3DMATRIX* projection);
 MC_API HRESULT mc_d3d9_draw(IDirect3DDevice9* device,const D3DMATRIX* view,const D3DMATRIX* projection);
+// Late-scene diagnostics: 0 = independent inset, 1 = world-projected mesh, no depth.
+// Returns S_FALSE when the mesh projects entirely outside the diagnostic viewport.
+MC_API HRESULT mc_d3d9_draw_screen(IDirect3DDevice9* device,const D3DMATRIX* viewProjection,unsigned mode);
 MC_API void mc_d3d9_release(); // before device reset, session change or unload
 }
 #endif
