@@ -1,0 +1,106 @@
+name: Build Mario player model v0.6.1
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject stale or incomplete player model source
+        shell: pwsh
+        run: |
+          $expected = @{
+            'mario-client/wxl/mario_world.cpp' = '4C404596D433C1181A4B6D186AD62684231CBD5011BC4746619297282DDF33F8'
+            'mario-client/wxl/player_model.h' = '37977314DF492DE67B209A6EB08762F01724895828AE1F50C4A785FDD4C5F5DD'
+            'mario-client/bridge/host/d3d9_renderer.cpp' = '355CA038DCD2150906C179D2BDA4FA0299D9C0432689E39385B7FF1D99CDC6F7'
+            'mario-client/bridge/host/d3d9_renderer.h' = 'BC2806DE0CBA838CA9D8996B0D60B0DCC19460C66C63C01C7AD80A90928589D1'
+            'mario-client/bridge/host/render_projection.h' = '3CB6D3DDEE95BA23C113062390596818FFF3C6BE6AB8D3390F7DE5B54401CDE5'
+          }
+          foreach ($file in $expected.Keys) {
+            if (!(Test-Path -LiteralPath $file)) { throw "Missing v0.6.1 source: $file" }
+            $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $file)).Replace("`r`n", "`n")
+            $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
+            if ($hash -ne $expected[$file]) { throw "Stale/mixed source: $file. Upload ALL files from the v0.6.1 package." }
+          }
+          Write-Host 'Verified exact v0.6.1 player model source files.'
+      - name: Checkout pinned client extension framework
+        shell: pwsh
+        run: |
+          git clone https://github.com/WarcraftXL/core.git wxl-upstream
+          if ($LASTEXITCODE) { throw 'Framework clone failed' }
+          git -C wxl-upstream checkout --detach f39aa1c9f2020d0968def3de895283cf0412e7cd
+          if ($LASTEXITCODE) { throw 'Framework checkout failed' }
+          git -C wxl-upstream submodule update --init --recursive
+          if ($LASTEXITCODE) { throw 'Framework submodules failed' }
+      - name: Prepare 32-bit native compiler
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          update: true
+          install: >-
+            git make python
+            mingw-w64-i686-gcc
+            mingw-w64-i686-cmake
+            mingw-w64-i686-ninja
+      - name: Build libsm64 and native Mario SDK (x86)
+        shell: msys2 {0}
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/libsm64/libsm64.git sm64-upstream
+          git -C sm64-upstream checkout --detach fd11813208272b4271d92bd92feb8f3fdbe61be5
+          cd sm64-upstream
+          python import-mario-geo.py
+          make -j2 lib CC=gcc CXX=g++ OS=Windows_NT LDFLAGS='-lm -shared -static-libgcc'
+          cd ..
+          cmake -S mario-client/bridge -B mario-native -G Ninja -DCMAKE_BUILD_TYPE=Release -DMB_BUILD_REAL=ON -DMB_BUILD_TESTS=OFF -DSM64_INCLUDE_DIR="$(cygpath -m "$PWD/sm64-upstream/dist/include")" -DSM64_LIBRARY="$(cygpath -m "$PWD/sm64-upstream/dist/sm64.dll")" -DCMAKE_SHARED_LINKER_FLAGS='-static-libgcc -static-libstdc++'
+          cmake --build mario-native --parallel 2
+          mkdir -p stage/MarioRuntime
+          cp sm64-upstream/dist/sm64.dll mario-native/libmario_bridge.dll mario-native/libmario_client_host.dll stage/MarioRuntime/
+          # If the selected compiler uses the shared POSIX thread runtime, keep it beside the native DLLs.
+          for f in libwinpthread-1.dll libgcc_s_dw2-1.dll libgcc_s_sjlj-1.dll libstdc++-6.dll; do
+            if [ -f "/mingw32/bin/$f" ]; then cp "/mingw32/bin/$f" stage/MarioRuntime/; fi
+          done
+          g++ -std=c++17 -I mario-client/bridge/include mario-client/wxl/test_terrain.cpp -o terrain-test.exe
+          ./terrain-test.exe
+          g++ -std=c++17 -I mario-client/bridge/include mario-client/wxl/test_player_model.cpp -o player-model-test.exe
+          ./player-model-test.exe
+          g++ -std=c++17 -I mario-client/bridge/include mario-client/bridge/host/test_render_projection.cpp -o projection-test.exe
+          ./projection-test.exe
+      - name: Build framework, D3D9 proxy, and Mario extension (Win32)
+        shell: pwsh
+        run: |
+          cmake -S wxl-upstream -B wxl-build -A Win32
+          if ($LASTEXITCODE) { throw 'Framework configure failed' }
+          cmake --build wxl-build --config Release --target WarcraftXL d3d9 --parallel 2
+          if ($LASTEXITCODE) { throw 'Framework build failed' }
+          cmake -S mario-client/wxl -B mario-wxl -A Win32 "-DWXL_ROOT=$((Resolve-Path wxl-upstream).Path)"
+          if ($LASTEXITCODE) { throw 'Mario configure failed' }
+          cmake --build mario-wxl --config Release --parallel 2
+          if ($LASTEXITCODE) { throw 'Mario extension build failed' }
+          New-Item -ItemType Directory -Force stage/Extensions/MarioWorldTest | Out-Null
+          Copy-Item wxl-build/Release/WarcraftXL.dll, wxl-build/Release/d3d9.dll stage/
+          Copy-Item mario-wxl/Release/MarioWorldTest.dll stage/Extensions/MarioWorldTest/
+          Copy-Item mario-client/INSTALL-TEST.ps1, mario-client/INSTALL-PLAYER-MODEL.ps1, mario-client/README.md, mario-client/PLAYER-MODEL.md stage/
+          New-Item -ItemType Directory -Force stage/Source | Out-Null
+          Copy-Item mario-client stage/Source/mario-client -Recurse
+          Copy-Item wxl-upstream/LICENSE stage/Source/WarcraftXL-LICENSE.txt
+          Copy-Item sm64-upstream/LICENSE.md stage/Source/libsm64-LICENSE.md
+          # Validate the PE machine and optional-header architecture before publishing.
+          Get-ChildItem stage -Filter *.dll -Recurse | ForEach-Object {
+            $b=[IO.File]::ReadAllBytes($_.FullName); $p=[BitConverter]::ToInt32($b,60)
+            if ([BitConverter]::ToUInt16($b,$p+4) -ne 0x14c -or [BitConverter]::ToUInt16($b,$p+24) -ne 0x10b) { throw "Not x86 PE32: $($_.Name)" }
+            Write-Host "x86 PE32: $($_.Name)"
+          }
+          $files=[ordered]@{}
+          foreach ($f in @('Extensions/MarioWorldTest/MarioWorldTest.dll','MarioRuntime/libmario_client_host.dll')) {
+            $files[$f]=(Get-FileHash -LiteralPath (Join-Path stage $f) -Algorithm SHA256).Hash
+          }
+          [ordered]@{Version='0.6.1'; Commit=$env:GITHUB_SHA; RunId=$env:GITHUB_RUN_ID; Files=$files} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 stage/BuildInfo.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mario-PlayerModel-v0.6.1
+          path: stage/
+          if-no-files-found: error
