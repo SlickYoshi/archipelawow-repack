@@ -49,5 +49,15 @@ inline bool readMesh(std::istream& file,std::vector<MBTriangle>& triangles){
 }
 // The pilot cannot cross the conservative interior of the exported collision area.
 // Per-tick bounds also catch native runtime failure (NaN, corruption, implausible motion).
-inline bool validStep(MBVec3 prior,MBState const& s){return inside(prior)&&inside(s.position)&&finite(s.velocity)&&std::isfinite(s.facing)&&distance(prior,s.position)<=3.f&&distance(s.velocity,{})<=90.f&&s.local_health>0xFF;}
+inline const char* stepFailure(MBVec3 prior, MBState const& s){
+ if(!inside(prior))return "prior position outside pilot boundary";
+ if(!finite(s.position))return "nonfinite native position";
+ if(!inside(s.position))return "native position outside pilot boundary";
+ if(!finite(s.velocity)||!std::isfinite(s.facing))return "nonfinite native velocity/facing";
+ if(distance(prior,s.position)>3.f)return "native displacement exceeds limit";
+ if(distance(s.velocity,{})>90.f)return "native speed exceeds limit";
+ if(s.local_health<=0xFF)return "native health depleted";
+ return nullptr;
+}
+inline bool validStep(MBVec3 prior,MBState const& s){return stepFailure(prior,s)==nullptr;}
 }

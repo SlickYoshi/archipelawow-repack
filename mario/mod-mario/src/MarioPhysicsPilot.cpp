@@ -104,7 +104,7 @@ void begin(Player* p){
   // Native Mario begins with a spawn animation. Let it settle before granting control.
   for(unsigned i=0;i<31;++i)if(rt.update(1.f/30.f,in,&prime)!=MB_OK||prime.steps!=1||!validStep(p0,prime.state)||distance(p0,prime.state.position)>.75f){rt.close();deny("collision spawn mismatch");return;}
   pilot.owner=p->GetSession();pilot.guid=p->GetGUID();pilot.instance=p->GetInstanceId();pilot.state=prime.state;pilot.seen=pilot.lastInput=Clock::now();pilot.reportedAction=prime.state.action;pilot.mailbox={};pilot.simulated=false;pilot.accumulated=0;
-  p->StopMoving();p->AttackStop();p->SetClientControl(p,false,true);reply(p,"READY");say(p,"Mario server physics pilot active. Out-of-combat only, stay inside the test area. Ctrl+F7 exits.");LOG_INFO("module","Mario physics pilot started for {} ({} triangles)",p->GetName(),tris.size());
+  p->StopMoving();p->AttackStop();p->SetClientControl(p,false,true);reply(p,"READY");say(p,"Mario server physics pilot active. Out-of-combat only, stay inside the test area. Ctrl+F7 exits.");LOG_INFO("module","Mario physics pilot v0.8.1 started for {} ({} triangles)",p->GetName(),tris.size());
  }catch(std::exception const& e){if(pilot.owner==p->GetSession())stop(p,"start exception");else{if(rt.ready)rt.close();deny("asset exception");}LOG_ERROR("module","Mario pilot start exception: {}",e.what());}
 }
 // Only server-created segments are ever accepted while the movement lease is held.
@@ -127,16 +127,31 @@ public:MarioPilotPlayer():PlayerScript("MarioPilotPlayer"){}
   std::lock_guard<std::mutex> lock(mutex);auto session=p->GetSession();
   if(pilot.pending==session&&pilot.pendingGuid==p->GetGUID()){pilot.pending=nullptr;pilot.pendingGuid={};begin(p);return;}
   if(pilot.owner!=session||pilot.guid!=p->GetGUID())return;
-  if(pilot.stop||!eligible(p)||p->GetInstanceId()!=pilot.instance||Clock::now()-pilot.seen>std::chrono::milliseconds(leaseMs)||diff>250){stop(p,"lease ended / state changed");return;}
+  const char* reason=nullptr;
+  if(pilot.stop)reason="client requested stop";
+  else if(!eligible(p)){
+   if(p->IsInCombat())reason="entered combat";
+   else if(!p->IsAlive())reason="player died";
+   else if(!inside(pos(p)))reason="player outside pilot boundary";
+   else if(p->IsInWater())reason="player entered water";
+   else if(p->HasUnitState(UNIT_STATE_ROOT|UNIT_STATE_STUNNED|UNIT_STATE_FLEEING|UNIT_STATE_CONFUSED|UNIT_STATE_CHARMED|UNIT_STATE_POSSESSED|UNIT_STATE_CASTING|UNIT_STATE_CHARGING|UNIT_STATE_JUMPING))reason="player restricted unit state";
+   else reason="player no longer eligible (gear, map, enrollment, transport or control)";
+  }
+  else if(p->GetInstanceId()!=pilot.instance)reason="instance changed";
+  else if(Clock::now()-pilot.seen>std::chrono::milliseconds(leaseMs))reason="input watchdog expired";
+  else if(diff>250)reason="server update exceeded 250 ms";
+  if(reason){LOG_INFO("module","Mario pilot stop diagnostic: {} seq={} tick={} pos {:.2f} {:.2f} {:.2f} inputAgeMs={} diff={}",reason,pilot.mailbox.seq,pilot.state.tick,p->GetPositionX(),p->GetPositionY(),p->GetPositionZ(),std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-pilot.seen).count(),diff);stop(p,reason);return;}
   // Native Unit::UpdateSplineMovement executes before this callback, so do not
   // advance simulation again until the previous authoritative segment has arrived.
   pilot.accumulated=std::min(.1f,pilot.accumulated+diff*.001f);if(!p->movespline->Finalized())return;
   if(pilot.simulated&&distance(pos(p),pilot.state.position)>.5f){stop(p,"native position diverged");return;}
   if(pilot.accumulated<1.f/30.f)return;pilot.accumulated-=1.f/30.f;
   MBVec3 prior=pos(p);MBUpdate u{};auto in=pilot.mailbox.consume();
-  if(rt.update(1.f/30.f,in,&u)!=MB_OK||u.steps!=1||!validStep(prior,u.state)){stop(p,"native collision boundary / invalid motion");return;}
+  auto result=rt.update(1.f/30.f,in,&u);
+  const char* failure=result!=MB_OK?"native update failed":u.steps!=1?"unexpected native step count":stepFailure(prior,u.state);
+  if(failure){LOG_INFO("module","Mario pilot invalid step: {} tick={} action={} prior {:.2f} {:.2f} {:.2f} dest {:.2f} {:.2f} {:.2f} velocity {:.2f} {:.2f} {:.2f}",failure,u.state.tick,u.state.action,prior.x,prior.y,prior.z,u.state.position.x,u.state.position.y,u.state.position.z,u.state.velocity.x,u.state.velocity.y,u.state.velocity.z);stop(p,failure);return;}
   auto dest=u.state.position;float dist=distance(prior,dest);
-  if(dist>.01f&&!p->GetMap()->isInLineOfSight(prior.x,prior.y,prior.z+.6f,dest.x,dest.y,dest.z+.6f,p->GetPhaseMask(),LINEOFSIGHT_CHECK_GOBJECT_ALL,VMAP::ModelIgnoreFlags::Nothing)){stop(p,"dynamic obstacle");return;}
+  if(dist>.01f&&!p->GetMap()->isInLineOfSight(prior.x,prior.y,prior.z+.6f,dest.x,dest.y,dest.z+.6f,p->GetPhaseMask(),LINEOFSIGHT_CHECK_GOBJECT_ALL,VMAP::ModelIgnoreFlags::Nothing)){LOG_INFO("module","Mario pilot dynamic obstacle: prior {:.2f} {:.2f} {:.2f} dest {:.2f} {:.2f} {:.2f}",prior.x,prior.y,prior.z,dest.x,dest.y,dest.z);stop(p,"dynamic obstacle");return;}
   // Linear segments preserve the SM64 path; no navmesh-generated path, teleport,
   // speed aura, flying flag, fabricated client position or anti-cheat override.
   float angle=std::fmod(u.state.facing+6.28318530718f,6.28318530718f);
