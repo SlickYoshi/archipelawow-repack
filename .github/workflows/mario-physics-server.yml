@@ -1,10 +1,10 @@
-name: Build Mario server physics pilot v0.8.0
+name: Build Mario server physics pilot v0.8.1
 'on':
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: mario-physics-pilot-v080
+  group: mario-physics-pilot-v081
   cancel-in-progress: false
 jobs:
   build:
@@ -26,7 +26,7 @@ jobs:
           $baseline = Get-Content mario/baseline-release.json -Raw | ConvertFrom-Json
           if ($baseline.build -ne 'standard' -or $baseline.version -ne '2026.11.22.16' -or $baseline.mysql -ne $env:MYSQL_VERSION -or $baseline.modules.Count -ne 7) { throw 'Unexpected release manifest' }
           if (!(Test-Path scripts/package.ps1) -or !(Test-Path sql/db_auth) -or !(Test-Path mario/mod-mario/src/mod_mario.cpp)) { throw 'Extract the overlay into the root of a fork of archipelawow-repack.' }
-          foreach ($f in @('mario/mod-mario/src/MarioPhysicsPilot.cpp','mario/mod-mario/src/MarioPilotPolicy.h','mario/mod-mario/src/mario_bridge.h')) { if (!(Test-Path $f)) {throw "Missing v0.8.0 source: $f"} }
+          foreach ($f in @('mario/mod-mario/src/MarioPhysicsPilot.cpp','mario/mod-mario/src/MarioPilotPolicy.h','mario/mod-mario/src/mario_bridge.h')) { if (!(Test-Path $f)) {throw "Missing v0.8.1 source: $f"} }
           if (!(Select-String -Path mario/mod-mario/src/mod_mario_loader.cpp -SimpleMatch 'AddMarioPhysicsPilotScripts();')) { throw 'Physics loader not registered' }
           if (!(Select-String -Path mario/mod-mario/src/mod_mario.cpp -SimpleMatch 'bool MarioPhysicsEligible(')) { throw 'Missing physics enrollment hook' }
       - name: Cache build dependencies
@@ -118,15 +118,15 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           Push-Location package
-          7z a -tzip -mx=5 ../ArchipelaWoW-Mario-Physics-v0.8.0.zip server mysql mario-support MARIO_BUILD.md
+          7z a -tzip -mx=5 ../ArchipelaWoW-Mario-Physics-v0.8.1.zip server mysql mario-support MARIO_BUILD.md
           Pop-Location
-          Get-FileHash ArchipelaWoW-Mario-Physics-v0.8.0.zip -Algorithm SHA256 | Format-List | Out-File SHA256.txt
+          Get-FileHash ArchipelaWoW-Mario-Physics-v0.8.1.zip -Algorithm SHA256 | Format-List | Out-File SHA256.txt
       - name: Upload test artifact (not a launcher release)
         uses: actions/upload-artifact@v7
         with:
-          name: ArchipelaWoW-Mario-Physics-v0.8.0
+          name: ArchipelaWoW-Mario-Physics-v0.8.1
           path: |
-            ArchipelaWoW-Mario-Physics-v0.8.0.zip
+            ArchipelaWoW-Mario-Physics-v0.8.1.zip
             SHA256.txt
           if-no-files-found: error
           compression-level: 0
@@ -187,7 +187,7 @@ jobs:
           [ordered]@{Version='0.8.0'; Architecture='x64'; Commit=$env:GITHUB_SHA; Files=$files} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 server-runtime/BuildInfo.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Mario-Physics-ServerRuntime-x64-v0.8.0
+          name: Mario-Physics-ServerRuntime-x64-v0.8.1
           path: server-runtime/
           if-no-files-found: error
           retention-days: 7
