@@ -87,7 +87,7 @@ bool load(){if(rt.tried)return rt.ready;rt.tried=true;auto dir=root()/L"MarioRun
  B(abi,bridge,mb_abi_version); B(open,bridge,mb_open);B(close,bridge,mb_close);B(update,bridge,mb_update);B(correct,bridge,mb_correct);B(setMetal,bridge,mb_set_metal);B(suspend,bridge,mb_suspend_input);
  B(cabi,host,mc_abi_version);B(poll,host,mc_poll);B(map,host,mc_map_input);B(reset,host,mc_reset_input);B(stop,host,mc_stop_vibration);B(draw,host,mc_d3d9_draw_anchored);B(build,host,mc_d3d9_build);B(release,host,mc_d3d9_release);
  #undef B
- auto b=rt.abi(), h=rt.cabi();api->Log(WXL_LOG_INFO,"MarioWorldTest","Native ABI bridge=%u host=%u",static_cast<unsigned>(b),static_cast<unsigned>(h));auto v=rt.build();api->Log(WXL_LOG_INFO,"MarioWorldTest","Renderer build=%u (expected 800)",v);return rt.ready=b==MB_ABI_VERSION&&h==MC_ABI_VERSION&&v==800;
+ auto b=rt.abi(), h=rt.cabi();api->Log(WXL_LOG_INFO,"MarioWorldTest","Native ABI bridge=%u host=%u",static_cast<unsigned>(b),static_cast<unsigned>(h));auto v=rt.build();api->Log(WXL_LOG_INFO,"MarioWorldTest","Renderer build=%u (expected 801)",v);return rt.ready=b==MB_ABI_VERSION&&h==MC_ABI_VERSION&&v==801;
 }
 bool validRom(std::vector<uint8_t>& bytes){
  std::ifstream f(root()/L"MarioRuntime"/L"baserom.us.z64",std::ios::binary|std::ios::ate);if(!f||f.tellg()!=8388608)return false;bytes.resize(8388608);f.seekg(0);if(!f.read(reinterpret_cast<char*>(bytes.data()),bytes.size()))return false;
@@ -233,7 +233,7 @@ void drive(const mario_physics::Intent& intent,const MCFrame& frame){
  if(nativeKeys.failed){releaseControls();controlEnabled=false;log(WXL_LOG_ERROR,"Mario native input failed; controller disabled. Keyboard/mouse still work. F9 to retry.");nativeKeys.failed=false;}
 }
 bool start(float facing){
- log(WXL_LOG_INFO,"Starting anchored Mario player form (not an independent actor).");if(!load()){log(WXL_LOG_ERROR,"Missing or mismatched 0.8.0 runtime libraries; install entire 0.7.0 artifact.");return false;}std::vector<uint8_t> rom;if(!validRom(rom)){log(WXL_LOG_ERROR,"Missing or wrong US ROM in MarioRuntime.");return false;}
+ log(WXL_LOG_INFO,"Starting anchored Mario player form (not an independent actor).");if(!load()){log(WXL_LOG_ERROR,"Missing or mismatched 0.8.1 runtime libraries; install v0.8.1 artifact.");return false;}std::vector<uint8_t> rom;if(!validRom(rom)){log(WXL_LOG_ERROR,"Missing or wrong US ROM in MarioRuntime.");return false;}
  // Warcraft still owns position and collision. This flat local stage generates animation
  // poses and controller movement intent. Actual movement and collision remain native WoW.
  std::vector<MBTriangle> tri;for(int y=-6;y<6;++y)for(int x=-6;x<6;++x){float a=x*8.f,b=y*8.f;MBTriangle t{};t.v[0]={a,b,0};t.v[1]={a+8,b,0};t.v[2]={a+8,b+8,0};tri.push_back(t);t.v[1]=t.v[2];t.v[2]={a,b+8,0};tri.push_back(t);}
@@ -255,7 +255,7 @@ bool pilotHelpers(){auto L=script::Context();if(!L)return false;LuaStack guard{L
 }
 bool pilotSend(const char* message){if(!pilotHelpers())return false;auto L=script::Context();if(!L)return false;LuaStack guard{L,script::StackTop(L)};script::PushGlobal(L,"MarioPilotSend080");if(script::Type(L,-1)!=script::kTypeFunction)return false;script::PushString(L,message);return script::PCall(L,1,1,0)==0&&script::ToBoolean(L,-1);}
 std::string pilotRead(){if(!pilotHelpers())return {};auto L=script::Context();if(!L)return {};LuaStack guard{L,script::StackTop(L)};script::PushGlobal(L,"MarioPilotRead080");if(script::Type(L,-1)!=script::kTypeFunction||script::PCall(L,0,1,0)!=0||!script::IsString(L,-1))return {};auto p=script::ToString(L,-1);return p?p:"";}
-void stopPilot(){pilotWanted=false;if(pilotPhase==PilotPhase::Waiting||pilotPhase==PilotPhase::Active){pilotSend("STOP");pilotPhase=PilotPhase::Stopping;pilotSince=GetTickCount();}}
+void stopPilot(){pilotWanted=false;if(pilotPhase==PilotPhase::Waiting||pilotPhase==PilotPhase::Active){log(WXL_LOG_INFO,"Client requested pilot STOP (local input/lifecycle guard or manual toggle).");pilotSend("STOP");pilotPhase=PilotPhase::Stopping;pilotSince=GetTickCount();}}
 // Return true to suppress the old W/A/D/Space adapter until server authority has ended.
 bool tickPilot(const MCFrame& f,bool allowed){
  if(!pilotWanted.load()&&pilotPhase==PilotPhase::Idle)return false;
@@ -278,7 +278,7 @@ bool tickPilot(const MCFrame& f,bool allowed){
 
 void __cdecl input(void*,const void* raw){if(!raw)return;auto a=static_cast<const InputArgs*>(raw);if(a->message==WM_KILLFOCUS&&sameThread()){stopPilot();releaseControls();}if((a->message==WM_KEYDOWN||a->message==WM_SYSKEYDOWN)&&a->wparam==VK_F7&&focused()&&key(VK_CONTROL)&&!(a->lparam&(uintptr_t(1)<<30))){pilotWanted=!pilotWanted.load();if(a->handled)*a->handled=true;}if((a->message==WM_KEYDOWN||a->message==WM_SYSKEYDOWN)&&a->wparam==VK_F8&&focused()&&key(VK_CONTROL)&&!(a->lparam&(uintptr_t(1)<<30))){request=true;if(a->handled)*a->handled=true;}}
 void __cdecl onFrame(void*,const void*){if(sameThread()&&(pilotPhase==PilotPhase::Active||pilotPhase==PilotPhase::Waiting)&&(!focused()||!controlEnabled.load()||(api->UiIsOpen&&api->UiIsOpen())||GetTickCount64()-lastSceneTick.load()>250))stopPilot();if(sameThread()&&(controllerActive||nativeKeys.anyHeld())&&(!focused()||!controlEnabled.load()||(api->UiIsOpen&&api->UiIsOpen())||GetTickCount64()-lastSceneTick.load()>250))releaseControls();if(frameCount.fetch_add(1)==0)log(WXL_LOG_INFO,"Present callback received.");if(sameThread()&&active&&GetTickCount64()-lastSceneTick.load()>1500){clearPlayer();log(WXL_LOG_INFO,"World scene inactive; Mario form released.");}}
-void __cdecl panel(void*){api->UiText("Mario physics pilot v0.8.0 (server authority opt-in)");api->UiText(pilotPhase==PilotPhase::Active?"Server physics ACTIVE":pilotPhase==PilotPhase::Waiting?"Awaiting server READY":pilotWanted.load()?"Close overlay, release stick/buttons to request":"Server physics inactive");if(api->UiButton("Toggle Stratholme server physics (Ctrl+F7)")){if(pilotWanted.load()||pilotPhase!=PilotPhase::Idle)stopPilot();else pilotWanted=true;}api->UiText(controllerConnected?"Xbox controller connected":"Xbox controller not detected");api->UiText(controlEnabled.load()?"Controller enabled (neutral stick to arm)":"Controller disabled");if(api->UiButton("Toggle Mario controller input")){controlEnabled=!controlEnabled.load();if(!controlEnabled&&sameThread())releaseControls();else if(controlEnabled)cameraInputFailed=false;}api->UiText(gearShown.load()?"Mario main-hand weapon equipped.":"No Mario weapon equipped.");api->UiText(active?"Native pose ready.":"Native pose inactive.");api->UiText(hideHook?"Scoped native-model hide hook registered.":"Native-model hide unavailable (original stays visible).");api->UiText(hideEnabled.load()?"Original model suppression: ON":"Original model suppression: OFF");api->UiText(cameraHook?(centerCamera.load()?"Mario camera framing: ON":"Mario camera framing: OFF"):"Camera seam unavailable");if(api->UiButton("Toggle Mario camera framing"))centerCamera=!centerCamera.load();if(api->UiButton("Toggle original model suppression")){hideEnabled=!hideEnabled.load();if(!hideEnabled)restoreModel();}if(api->UiButton("Toggle Mario form / retry (Ctrl+F8)"))request=true;}
+void __cdecl panel(void*){api->UiText("Mario physics pilot v0.8.1 (server authority opt-in)");api->UiText(pilotPhase==PilotPhase::Active?"Server physics ACTIVE":pilotPhase==PilotPhase::Waiting?"Awaiting server READY":pilotWanted.load()?"Close overlay, release stick/buttons to request":"Server physics inactive");if(api->UiButton("Toggle Stratholme server physics (Ctrl+F7)")){if(pilotWanted.load()||pilotPhase!=PilotPhase::Idle)stopPilot();else pilotWanted=true;}api->UiText(controllerConnected?"Xbox controller connected":"Xbox controller not detected");api->UiText(controlEnabled.load()?"Controller enabled (neutral stick to arm)":"Controller disabled");if(api->UiButton("Toggle Mario controller input")){controlEnabled=!controlEnabled.load();if(!controlEnabled&&sameThread())releaseControls();else if(controlEnabled)cameraInputFailed=false;}api->UiText(gearShown.load()?"Mario main-hand weapon equipped.":"No Mario weapon equipped.");api->UiText(active?"Native pose ready.":"Native pose inactive.");api->UiText(hideHook?"Scoped native-model hide hook registered.":"Native-model hide unavailable (original stays visible).");api->UiText(hideEnabled.load()?"Original model suppression: ON":"Original model suppression: OFF");api->UiText(cameraHook?(centerCamera.load()?"Mario camera framing: ON":"Mario camera framing: OFF"):"Camera seam unavailable");if(api->UiButton("Toggle Mario camera framing"))centerCamera=!centerCamera.load();if(api->UiButton("Toggle original model suppression")){hideEnabled=!hideEnabled.load();if(!hideEnabled)restoreModel();}if(api->UiButton("Toggle Mario form / retry (Ctrl+F8)"))request=true;}
 struct DepthGuard{IDirect3DDevice9* d;IDirect3DSurface9* old=nullptr;bool changed=false;~DepthGuard(){if(changed)d->SetDepthStencilSurface(old);if(old)old->Release();}};
 void __cdecl render(void*,const void* raw){
  if(!raw)return;auto a=static_cast<const WorldSceneEndArgs*>(raw);hasDepth=a->sceneDepth!=nullptr;if(sceneCount.fetch_add(1)==0)api->Log(WXL_LOG_INFO,"MarioWorldTest","World scene callback: device=%p depth=%p",a->device,a->sceneDepth);
@@ -298,45 +298,49 @@ void __cdecl render(void*,const void* raw){
  bool falling=luaFlag("IsFalling");MBInput anim=motion.sample(player,facing,dt,falling);
  MCPad pad{};MCFrame controls{};rt.poll(&pad);controllerConnected=pad.connected!=0;
  bool allowed=controlEnabled.load()&&pad.connected&&focused()&&!(api->UiIsOpen&&api->UiIsOpen())&&!keyboardBlocked()&&!key(VK_CONTROL)&&!key(VK_SHIFT)&&!key(VK_MENU)&&!key(VK_RBUTTON)&&!key(VK_LBUTTON);
- if(allowed){pollBindings();allowed=bindingsReady&&nativeKeys.attach()&&!manualMovement();}
+ if(allowed&&pilotPhase==PilotPhase::Idle&&!pilotWanted.load()){pollBindings();allowed=bindingsReady&&nativeKeys.attach()&&!manualMovement();}
  // Normal native movement is allowed only when the player actually has focus.
  // Keyboard/mouse remain usable when the controller is neutral or unavailable.
  const float cameraYaw=mario_physics::cameraHeading(c::GetView(),facing);
  rt.map(pad,allowed?unsigned(MC_FOCUS|MC_ENROLLED|MC_APPROVED_MAP|MC_CAN_MOVE):0u,dt,cameraYaw,&controls);
  controls.motion.camera_yaw=cameraYaw; // right stick moves the real camera, not a fictional heading
- if(!allowed||!controls.active){if(controllerActive)releaseControls();else nativeKeys.release();if(pilotPhase==PilotPhase::Active||pilotPhase==PilotPhase::Waiting)stopPilot();}
+ if(!allowed||!controls.active){if(controllerActive)releaseControls();else nativeKeys.release();if(pilotPhase==PilotPhase::Active||pilotPhase==PilotPhase::Waiting){api->Log(WXL_LOG_INFO,"MarioWorldTest","Pilot local guard: allowed=%d mapped=%d pad=%d focus=%d overlay=%d ctrl=%d shift=%d alt=%d mouse=%d",int(allowed),int(controls.active),int(pad.connected),int(focused()),int(api->UiIsOpen&&api->UiIsOpen()),int(key(VK_CONTROL)),int(key(VK_SHIFT)),int(key(VK_MENU)),int(key(VK_LBUTTON)||key(VK_RBUTTON)));stopPilot();}}
  else {if(!controllerActive){controllerActive=true;driver.reset();rt.suspend();if(!controlLogged)log(WXL_LOG_INFO,"Mario controller connected; native movement adapter armed after neutral input.");}
   if(std::hypot(controls.motion.stick_x,controls.motion.stick_y)>.12f||controls.motion.jump||controls.motion.attack||controls.motion.crouch||driver.coast>0)anim=controls.motion;
   else if(driver.armed&&motion.speed<.18f)anim=controls.motion;
  }
 
+ bool authority=tickPilot(controls,allowed);if(authority)nativeKeys.release();
+ // A failed draw must not reset the active controller transport.
+ auto drawFailed=[&](){restoreModel();if(!authority)releaseControls();};
+
  // Recenter the invisible animation stage occasionally. The display anchor never moves.
  if(std::hypot(state.position.x,state.position.y)>35.f||std::abs(state.position.z)>8.f){if(rt.correct({0,0,.4f},facing)!=MB_OK){end();failedStart=true;return;}dt=1.f/30.f;}
  MBUpdate u{};if(rt.update(dt,anim,&u)!=MB_OK){end();failedStart=true;return;}state=u.state;
-  if(!a->device||!a->sceneDepth){restoreModel();releaseControls();return;}auto dev=static_cast<IDirect3DDevice9*>(a->device);DepthGuard guard{dev};HRESULT hr=dev->GetDepthStencilSurface(&guard.old);if(FAILED(hr)&&hr!=D3DERR_NOTFOUND){restoreModel();releaseControls();return;}hr=dev->SetDepthStencilSurface(static_cast<IDirect3DSurface9*>(a->sceneDepth));if(FAILED(hr)){restoreModel();releaseControls();return;}guard.changed=true;
- D3DMATRIX world{},view{},proj{};if(!mario_model::anchor(state.position,state.facing,player,facing,mario_model::scale,&world.m[0][0])){restoreModel();releaseControls();return;}
- std::memcpy(&view,c::GetView(),sizeof(view));std::memcpy(&proj,c::GetProjection(),sizeof(proj));for(int i=0;i<4;++i)for(int j=0;j<4;++j)if(!std::isfinite(view.m[i][j])||!std::isfinite(proj.m[i][j])){restoreModel();releaseControls();return;}
+  if(!a->device||!a->sceneDepth){drawFailed();return;}auto dev=static_cast<IDirect3DDevice9*>(a->device);DepthGuard guard{dev};HRESULT hr=dev->GetDepthStencilSurface(&guard.old);if(FAILED(hr)&&hr!=D3DERR_NOTFOUND){drawFailed();return;}hr=dev->SetDepthStencilSurface(static_cast<IDirect3DSurface9*>(a->sceneDepth));if(FAILED(hr)){drawFailed();return;}guard.changed=true;
+ D3DMATRIX world{},view{},proj{};if(!mario_model::anchor(state.position,state.facing,player,facing,mario_model::scale,&world.m[0][0])){drawFailed();return;}
+ std::memcpy(&view,c::GetView(),sizeof(view));std::memcpy(&proj,c::GetProjection(),sizeof(proj));for(int i=0;i<4;++i)for(int j=0;j<4;++j)if(!std::isfinite(view.m[i][j])||!std::isfinite(proj.m[i][j])){drawFailed();return;}
  // Log actual matrix projection of feet and torso, not just a successful draw.
  auto foot=mario_render::transform(mario_render::clip(player,&view.m[0][0]),&proj.m[0][0]);
  auto chest=mario_render::transform(mario_render::clip({player.x,player.y,player.z+1.f},&view.m[0][0]),&proj.m[0][0]);
  unsigned nowMs=GetTickCount();if(!lastClipReport||DWORD(nowMs-lastClipReport)>=5000u){lastClipReport=nowMs;D3DVIEWPORT9 vp{};dev->GetViewport(&vp);api->Log(WXL_LOG_INFO,"MarioWorldTest","Camera diagnostic: feet NDC=(%.3f,%.3f) chest NDC=(%.3f,%.3f) w=%.3f viewport=%ux%u centered=%d",foot.w>0?foot.x/foot.w:0.f,foot.w>0?foot.y/foot.w:0.f,chest.w>0?chest.x/chest.w:0.f,chest.w>0?chest.y/chest.w:0.f,foot.w,vp.Width,vp.Height,int(cameraLogged&&centerCamera.load()));}
  hr=rt.draw(dev,&world,&view,&proj);
- if(hr==S_FALSE){restoreModel();releaseControls();if(!offscreen){offscreen=true;log(WXL_LOG_WARN,"Mario mesh outside camera frustum; native body restored until mesh re-enters view.");}return;}
+ if(hr==S_FALSE){drawFailed();if(!offscreen){offscreen=true;log(WXL_LOG_WARN,"Mario mesh outside camera frustum; native body restored until mesh re-enters view.");}return;}
  if(offscreen&&hr==S_OK){offscreen=false;log(WXL_LOG_INFO,"Mario mesh re-entered camera frustum.");}
- if(hr!=S_OK){restoreModel();releaseControls();if(!(reportedDraw&1)){reportedDraw|=1;api->Log(WXL_LOG_WARN,"MarioWorldTest","Anchored draw failed: %08lx; keeping original model",static_cast<unsigned long>(hr));}return;}
+ if(hr!=S_OK){drawFailed();if(!(reportedDraw&1)){reportedDraw|=1;api->Log(WXL_LOG_WARN,"MarioWorldTest","Anchored draw failed: %08lx; keeping original model",static_cast<unsigned long>(hr));}return;}
  if(!(reportedDraw&2)){reportedDraw|=2;auto q=mario_render::clip(player,c::GetViewProj());api->Log(WXL_LOG_INFO,"MarioWorldTest","First anchored draw submitted. Player=(%.2f,%.2f,%.2f), facing=%.3f, clip=(%.3f,%.3f,%.3f,%.3f), scale=%.2f",player.x,player.y,player.z,facing,q.x,q.y,q.z,q.w,mario_model::scale);}
  if(hideEnabled.load()&&hideHook&&model){lastGoodDraw=GetTickCount();hideModel=model;}else restoreModel();
- bool authority=tickPilot(controls,allowed);if(authority)nativeKeys.release();
+
  if(controllerActive&&!authority){auto intent=driver.step(controls,u,facing,dt,falling,allowed);if(driver.armed){drive(intent,controls);if(!controlLogged&&(intent.forward||intent.left||intent.right||intent.jump)){controlLogged=true;log(WXL_LOG_INFO,"First controller-driven native movement request (libsm64 velocity -> WoW bindings).");}}}
  if(hiddenCount.load()!=lastLoggedHidden&&!hideReported){hideReported=true;api->Log(WXL_LOG_INFO,"MarioWorldTest","Native body world-queue suppression observed (%u calls).",hiddenCount.load()-lastLoggedHidden);}
  }catch(...){log(WXL_LOG_ERROR,"Mario form stopped after exception; restoring native model.");end();failedStart=true;}
 }
 
 }
-extern "C" const WXL_PluginInfo* __cdecl WXL_Query(){static const WXL_PluginInfo info{sizeof(WXL_PluginInfo),WXL_API_VERSION,"MarioWorldTest",800,WXL_CLIENT_BUILD};return &info;}
+extern "C" const WXL_PluginInfo* __cdecl WXL_Query(){static const WXL_PluginInfo info{sizeof(WXL_PluginInfo),WXL_API_VERSION,"MarioWorldTest",801,WXL_CLIENT_BUILD};return &info;}
 extern "C" int __cdecl WXL_Load(const WXL_Api* a){if(!a||a->apiVersion!=WXL_API_VERSION||a->structSize<offsetof(WXL_Api,UiButton)+sizeof(a->UiButton)||!a->Subscribe||!a->Log)return 0;api=a;
  if(a->HookAttachByName)cameraHook=a->HookAttachByName(c::kBuildMatricesPoint,reinterpret_cast<void*>(&buildCamera),reinterpret_cast<void**>(&originalCamera),WXL_HOOK_DEFAULT_PRIORITY)!=0;
  if(!cameraHook)log(WXL_LOG_WARN,"Camera framing hook unavailable; native camera retained.");
  if(a->HookAttachByName)hideHook=a->HookAttachByName("M2.IsDrawable",reinterpret_cast<void*>(&drawable),reinterpret_cast<void**>(&originalDrawable),WXL_HOOK_DEFAULT_PRIORITY)!=0;
- a->Subscribe(static_cast<uint32_t>(Event::OnWorldEnter),enter,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldLeave),leave,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnDeviceLost),lost,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldSceneEnd),render,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnInput),input,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnFrame),onFrame,nullptr);if(a->UiAddPanel&&a->UiText&&a->UiButton)a->UiAddPanel("Mario Player Model v0.8.0",panel,nullptr);
- log(WXL_LOG_INFO,"v0.8.0 PLAYER MODEL loaded; heirloom activates anchored Mario. Opt-in Stratholme server physics lease; normal adapter outside pilot. Ctrl+F8 restores or retries.");if(!hideHook)log(WXL_LOG_WARN,"Scoped body suppression hook unavailable; original model remains visible.");return 1;}
+ a->Subscribe(static_cast<uint32_t>(Event::OnWorldEnter),enter,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldLeave),leave,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnDeviceLost),lost,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnWorldSceneEnd),render,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnInput),input,nullptr);a->Subscribe(static_cast<uint32_t>(Event::OnFrame),onFrame,nullptr);if(a->UiAddPanel&&a->UiText&&a->UiButton)a->UiAddPanel("Mario Player Model v0.8.1",panel,nullptr);
+ log(WXL_LOG_INFO,"v0.8.1 PLAYER MODEL loaded; heirloom activates anchored Mario. Opt-in Stratholme server physics lease; normal adapter outside pilot. Ctrl+F8 restores or retries.");if(!hideHook)log(WXL_LOG_WARN,"Scoped body suppression hook unavailable; original model remains visible.");return 1;}
